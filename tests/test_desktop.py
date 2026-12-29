@@ -291,6 +291,19 @@ class SpaceDaemonTests(unittest.TestCase):
                 spaces.create("Claude", "session")
         self.assertEqual(spaces.live, {})
 
+    def test_the_socket_file_of_a_killed_x_server_does_not_block_its_number(self):
+        self.only(1)
+        path = Path(self.space.x_socket(1))
+        with socket.socket(socket.AF_UNIX) as x:
+            x.bind(str(path))
+            x.listen()
+            self.assertTrue(self.space.taken(1))
+        self.assertTrue(path.exists())
+        with mock.patch.object(self.space.os, "remove", side_effect=PermissionError):  # another account's
+            self.assertTrue(self.space.taken(1))
+        self.assertFalse(self.space.taken(1))
+        self.assertFalse(path.exists())
+
     def test_a_viewer_cannot_resize_the_screen_of_an_agent(self):
         self.space.Spaces().create("Claude")
         self.assertIn("-AcceptSetDesktopSize=0", self.mocks["in_space"].call_args_list[0][0])

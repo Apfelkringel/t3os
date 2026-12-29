@@ -277,7 +277,7 @@ def taken(n: int) -> bool:
     """Something else uses n: an X server, a program on its port, an agent that outlived the
     last screen n, whose apps would open here, or files of that screen that nobody can delete."""
     path = x_socket(n)
-    if listens(n) or os.path.exists(path) or on_display(n, kept=True):
+    if listens(n) or on_display(n, kept=True):
         return True
     # An X server with its own /tmp can still hold the display's abstract socket.
     # Try the name without connecting to the other screen.
@@ -289,6 +289,20 @@ def taken(n: int) -> bool:
                 if e.errno == errno.EADDRINUSE:
                     return True
                 raise
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(2)
+        try:
+            probe.connect(path)
+            return True
+        except FileNotFoundError:
+            pass
+        except ConnectionRefusedError:  # a killed X server leaves its socket file
+            with contextlib.suppress(OSError):
+                os.remove(path)
+            if os.path.exists(path):  # another account's
+                return True
+        except OSError:
+            return True
     # destroy leaves files when Chrome still writes its profile.
     shutil.rmtree(f"{HOME}/.cache/t3os/spaces/{n}", ignore_errors=True)
     return os.path.exists(f"{HOME}/.cache/t3os/spaces/{n}")
