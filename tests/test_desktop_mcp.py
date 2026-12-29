@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -129,6 +130,31 @@ class DesktopMcpTests(unittest.TestCase):
             calls.clear()
             server.type_text("\u00e9")
         self.assertEqual([c[0] for c in calls], ["xdotool"])
+
+    def test_a_key_waits_until_a_text_is_typed(self):
+        server = load_server()
+        server.SHARED_DISPLAY = ":101"
+        typing, finish, sent = threading.Event(), threading.Event(), []
+
+        def run(*args, timeout=30):
+            if args[1] == "type":
+                typing.set()
+                self.assertTrue(finish.wait(10))
+            sent.append(args[1])
+            return b""
+
+        with mock.patch.object(server, "run", run):
+            threads = [threading.Thread(target=tool, args=(text,), daemon=True)
+                       for tool, text in ((server.type_text, "text"), (server.key, "ctrl+w"))]
+            threads[0].start()
+            self.assertTrue(typing.wait(10))
+            threads[1].start()
+            threads[1].join(0.2)
+            self.assertEqual(sent, [])
+            finish.set()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(sent, ["type", "key"])
 
     def test_a_line_break_types_a_return_key(self):
         server = load_server()

@@ -52,7 +52,7 @@ people can use it too."""
 space: dict = {}  # n, display, port once this session has a screen
 lock = threading.Lock()  # tools can run in parallel; they share one space
 mouse_lock = threading.Lock()  # a click during a drag would release the button
-type_lock = threading.Lock()  # two texts at once would take each other's spare keys
+type_lock = threading.Lock()  # two texts at once would take each other's spare keys, and Ctrl would change a text
 notices: list[str] = []  # told to the agent once, in the next tool result
 session = {"key": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}  # Codex: set from each call
 
@@ -444,7 +444,8 @@ def without_alt(keys: str) -> str:
 def key(keys: str) -> str:
     """Press keys. Use xdotool syntax. Examples: "Return", "ctrl+l", "alt+Tab".
     For keys in order, use "ctrl+a BackSpace"."""
-    run("xdotool", "key", "--", *without_alt(keys).split())
+    with type_lock:
+        run("xdotool", "key", "--", *without_alt(keys).split())
     return told()
 
 
