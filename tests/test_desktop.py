@@ -298,11 +298,37 @@ class SpaceDaemonTests(unittest.TestCase):
             x.bind(str(path))
             x.listen()
             self.assertTrue(self.space.taken(1))
-        self.assertTrue(path.exists())
-        with mock.patch.object(self.space.os, "remove", side_effect=PermissionError):  # another account's
+        with mock.patch("os.getuid", return_value=os.getuid() + 1):  # another account's
             self.assertTrue(self.space.taken(1))
+        self.assertTrue(path.exists())
         self.assertFalse(self.space.taken(1))
         self.assertFalse(path.exists())
+
+    def test_only_a_socket_file_is_removed_for_a_new_screen(self):
+        self.only(1)
+        path = Path(self.space.x_socket(1))
+        path.write_text("a file")
+        self.assertTrue(self.space.taken(1))
+        self.assertEqual(path.read_text(), "a file")
+        path.unlink()
+        path.symlink_to(self.home / "gone")
+        self.assertTrue(self.space.taken(1))
+        self.assertTrue(path.is_symlink())
+
+    @unittest.skipUnless(sys.platform == "linux", "abstract sockets")
+    def test_an_x_server_cannot_start_while_its_old_socket_file_is_removed(self):
+        self.only(1)
+        path = self.space.x_socket(1)
+        with socket.socket(socket.AF_UNIX) as x:
+            x.bind(path)
+
+        def remove(file):
+            with socket.socket(socket.AF_UNIX) as x, self.assertRaises(OSError):
+                x.bind("\0" + path)  # what each X server does first
+            os.unlink(file)
+        with mock.patch.object(self.space.os, "remove", side_effect=remove) as removed:
+            self.assertFalse(self.space.taken(1))
+        removed.assert_called_once()
 
     def test_a_viewer_cannot_resize_the_screen_of_an_agent(self):
         self.space.Spaces().create("Claude")
