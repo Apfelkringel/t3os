@@ -31,7 +31,7 @@ sed -e 's|<name>Clearlooks</name>|<name>t3os</name>|' -e 's|<titleLayout>.*</tit
   -e 's|<weight>bold</weight>|<weight>normal</weight>|' -e 's|<animateIconify>yes|<animateIconify>no|' \
   -e 's|<number>4</number>|<number>1</number>|' \
   -e 's|<file>menu.xml</file>|<file>/etc/xdg/t3os/openbox-menu.xml</file>|' \
-  -e '/<keybind key="\(A-Print\|Print\|W-e\)">/,/<\/keybind>/d' \
+  -e '/<keybind key="A-Print">/,/<\/keybind>/d' -e '/<keybind key="Print">/,/<\/keybind>/d' -e '/<keybind key="W-e">/,/<\/keybind>/d' \
   -e 's|<keyboard>|<keyboard><rebindOnMappingNotify>no</rebindOnMappingNotify>|' \
   -e 's|</keyboard>|<keybind key="W-a"><action name="ShowMenu"><menu>root-menu</menu><position><x>0</x><y>-28</y></position></action></keybind></keyboard>|' \
   -e 's|</applications>|<application name="*t3code*" title="T3 Code*"><maximized>yes</maximized></application></applications>|' \
