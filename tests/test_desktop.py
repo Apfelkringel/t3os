@@ -300,6 +300,8 @@ class SpaceDaemonTests(unittest.TestCase):
             self.assertTrue(self.space.taken(1))
         with mock.patch("os.getuid", return_value=os.getuid() + 1):  # another account's
             self.assertTrue(self.space.taken(1))
+        with mock.patch.object(self.space.os, "remove", side_effect=PermissionError):
+            self.assertTrue(self.space.taken(1))
         self.assertTrue(path.exists())
         self.assertFalse(self.space.taken(1))
         self.assertFalse(path.exists())

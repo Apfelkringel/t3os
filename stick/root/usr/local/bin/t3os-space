@@ -286,8 +286,9 @@ def x_file_blocks(path: str) -> bool:
     except FileNotFoundError:
         return False
     except ConnectionRefusedError:
-        os.remove(path)
-        return False
+        with contextlib.suppress(OSError):  # then this number stays in use, and create() takes another
+            os.remove(path)
+        return os.path.lexists(path)
     except OSError:  # it runs, but does not answer
         pass
     return True
