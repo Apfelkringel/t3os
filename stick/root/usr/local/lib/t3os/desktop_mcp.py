@@ -481,6 +481,8 @@ def without_alt(keys: str) -> str:
 def key(keys: str) -> str:
     """Press keys. Use xdotool syntax. Examples: "Return", "ctrl+l", "alt+Tab".
     For keys in order, use "ctrl+a BackSpace"."""
+    # xdotool splits chords on "+" and drops empty parts, so "ctrl++" and "+" press no plus key.
+    keys = re.sub(r"(?<![^\s+])\+(?!\S)", "plus", keys)
     with input_lock:
         run("xdotool", "key", "--", *without_alt(keys).split())
     return told()
