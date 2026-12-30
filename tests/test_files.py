@@ -63,6 +63,14 @@ class FileTests(unittest.TestCase):
             for path in (ROOT / folder).iterdir():
                 self.assertTrue(path.stat().st_mode & 0o100, path)
 
+    def test_private_check_fails_when_git_grep_errors(self):
+        repo = STICK.parent
+        result = subprocess.run([str(repo / "tests/private-check.sh")], cwd=repo,
+                                env={**os.environ, "PRIVATE_TERMS": "(unclosed"},
+                                capture_output=True, text=True)
+        self.assertGreater(result.returncode, 1)
+        self.assertNotIn("private-check: ok", result.stdout)
+
     @unittest.skipUnless(shutil.which("systemd-tmpfiles"), "needs systemd")
     def test_ssh_from_ghostty_and_kitty_finds_the_terminal(self):
         with tempfile.TemporaryDirectory() as tmp:
