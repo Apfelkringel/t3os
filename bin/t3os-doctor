@@ -1143,19 +1143,38 @@ def limits_disk(box: Box) -> Result:
         # A failed nofail mount leaves data on root. Check only mounts that the
         # installer made. Installs before December 17 have /work and its binds.
         volumes = {"/home", "/var/lib/t3", "/work", f"{box.home}/.t3"}
-        required = set()
+        mounted = {row[4] for row in map(str.split, read("/proc/self/mountinfo").splitlines()) if len(row) >= 5}
+        missing, wrong = [], []
         for line in read("/etc/fstab").splitlines():
             fields = line.split()
             if len(fields) < 2 or fields[0].startswith("#"):
                 continue
             source, target = fields[:2]
             bind = source.startswith(("/work/", "/var/lib/t3/")) and target.startswith(f"{box.home}/")
-            if target in volumes or bind:
-                required.add(target)
-        mounted = {line.split()[4] for line in read("/proc/self/mountinfo").splitlines()}
-        missing = sorted(required - mounted)
+            if target not in volumes and not bind:
+                continue
+            if target not in mounted:
+                missing.append(target)
+                continue
+            if bind:
+                try:
+                    matches = os.path.samefile(source, target)
+                except OSError:
+                    matches = False
+            else:
+                # findmnt resolves LVM aliases, UUIDs and labels.
+                rc, root, _ = run(["findmnt", "-rn", "-o", "FSROOT", "--source", source, "--mountpoint", target])
+                expected = "/"
+                if len(fields) >= 4 and fields[2] == "btrfs":
+                    subvol = next((o[7:] for o in fields[3].split(",") if o.startswith("subvol=")), None)
+                    expected = "/" + subvol.lstrip("/") if subvol else root.strip()
+                matches = rc == 0 and bool(root.strip()) and root.strip() == expected
+            if not matches:
+                wrong.append(target)
         if missing:
             return FAIL, "not mounted: " + ", ".join(missing)
+        if wrong:
+            return FAIL, "wrong source mounted: " + ", ".join(wrong)
     seen = set()
     details = []
     highest = 0.0

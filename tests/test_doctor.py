@@ -298,6 +298,43 @@ class OrphanTests(unittest.TestCase):
                 self.assertEqual(doctor.jobs_orphans(None)[0], status)
 
 
+class DiskMountTests(unittest.TestCase):
+    def test_device_and_bind_must_match_their_mountpoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp, "user")
+            home.mkdir()
+            (home / "AGENTS.md").touch()
+            box = mock.Mock(home=home, t3=home / ".t3", linux=True)
+            bind = f"{home}/.t3/userdata"
+            files = {"/etc/fstab": "/dev/vg/home /home xfs nofail 0 0\n"
+                                   f"/var/lib/t3/userdata {bind} none bind,nofail 0 0\n",
+                     "/proc/self/mountinfo": f"1 0 1:1 / /home rw - xfs /dev/dm-1 rw\n2 1 1:2 /userdata {bind} rw - xfs /dev/dm-2 rw\n"}
+
+            def findmnt(cmd):
+                matches = (cmd[cmd.index("--source") + 1], cmd[cmd.index("--mountpoint") + 1]) == (dev, "/home")
+                return (0, fsroot, "") if matches else (1, "", "")
+
+            fsroot = "/\n"
+            for dev, correct_bind, expected in (("/dev/vg/home", True, doctor.OK), ("/dev/wrong", True, doctor.FAIL),
+                                                ("/dev/vg/home", False, doctor.FAIL)):
+                with self.subTest(dev=dev, bind=correct_bind), mock.patch.object(doctor, "MANIFEST", home / "AGENTS.md"), \
+                        mock.patch.object(doctor, "read", side_effect=files.get), \
+                        mock.patch.object(doctor, "run", side_effect=findmnt), \
+                        mock.patch.object(doctor.os.path, "samefile", return_value=correct_bind) as same, \
+                        mock.patch.object(doctor.shutil, "disk_usage", return_value=mock.Mock(total=100, free=80)):
+                    status, detail = doctor.limits_disk(box)
+                    self.assertEqual(status, expected, detail)
+                    if dev == "/dev/vg/home":
+                        same.assert_called_with("/var/lib/t3/userdata", bind)
+            files["/etc/fstab"] = "/dev/vg/home /home btrfs subvol=@home 0 0\n"
+            with mock.patch.object(doctor, "MANIFEST", home / "AGENTS.md"), \
+                    mock.patch.object(doctor, "read", side_effect=files.get), \
+                    mock.patch.object(doctor, "run", side_effect=findmnt), \
+                    mock.patch.object(doctor.shutil, "disk_usage", return_value=mock.Mock(total=100, free=80)):
+                for fsroot, expected in (("/@home", doctor.OK), ("/@root", doctor.FAIL)):
+                    self.assertEqual(doctor.limits_disk(box)[0], expected)
+
+
 class GitPackTests(unittest.TestCase):
     def test_a_pack_renamed_during_the_scan_does_not_hide_other_packs(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "CODE_ROOTS", ("code",)):
