@@ -683,29 +683,45 @@ sed 1d "answer$n"
 
 class DesktopTests(unittest.TestCase):
     def test_only_a_proven_missing_group_can_restart_the_user_manager(self):
-        body = (STICK / "desktop.sh").read_text().split("# groups after a restart", 1)[1]
-        script = body[body.index("\n"):body.index("\n# One VNC password")]
+        body = (STICK / "desktop.sh").read_text()
+        script = body[body.index("# One VNC password"):body.index("\n# Older versions set DISPLAY")]
         mocks = r"""
 set -eo pipefail
 id() { echo 1000; }
-systemctl() { if [[ $1 == show ]]; then echo 700; [[ $scenario != nopid ]]; fi; }
+systemctl() {
+    case "$*" in
+        show*) echo 700; [[ $scenario != nopid ]] ;;
+        "--user daemon-reload") echo reload ;;
+        "--user start t3os-spaced") echo start ;;
+        *) return 1 ;;
+    esac
+}
 ps() { echo "$groups"; [[ $scenario != unknown ]]; }
-sudo() { echo "restarted"; }
+sudo() { echo restarted; }
+t3os-space() { [[ $1 == when-idle ]] && shift && echo reserve && "$@"; }
 sleep() { :; }
-r() { (eval "$1"); }
-restart() { eval "$1"; }
+r() {
+    case "$1" in
+        "test -s "*vncpasswd) return 1 ;;
+        *"vncpasswd -f"*) echo password ;;
+        *) (eval "$1") ;;
+    esac
+}
 """
-        for scenario, groups, expected in (("ready", "audio,video,render,kvm", ""),
-                                          ("video", "render,kvm", "restarted"),
-                                          ("kvm", "render,video", "restarted"),
-                                          ("render", "audio,video,kvm", "restarted"),
-                                          ("unknown", "audio", None), ("nopid", "audio", None),
-                                          ("empty", "", None)):
-            with self.subTest(scenario=scenario):
-                result = subprocess.run(["bash", "-c", mocks + script], env={"scenario": scenario, "groups": groups},
-                                        text=True, capture_output=True)
-                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
-                self.assertEqual(result.stdout.strip(), expected or "")
+        for scenario, groups in (("ready", "audio,video,render,kvm"), ("video", "render,kvm"),
+                                 ("kvm", "render,video"), ("render", "audio,video,kvm"), ("force", "render,kvm"),
+                                 ("unknown", "audio"), ("nopid", "audio"), ("empty", "")):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as home:
+                env = {"scenario": scenario, "groups": groups, "T3OS_HOME": home, "FORCE": "1" if scenario == "force" else ""}
+                Path(home, "vnc-password").write_text("temporary")
+                result = subprocess.run(["bash", "-c", mocks + script], env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, scenario not in ("unknown", "nopid", "empty"), result.stderr)
+                expected = ["password"]
+                if scenario in ("video", "kvm", "render"):
+                    expected += ["reload", "start", "reserve", "restarted"]
+                elif scenario == "force":
+                    expected.append("restarted")
+                self.assertEqual(result.stdout.splitlines(), expected)
 
     @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
     def test_codex_must_report_an_enabled_desktop(self):
@@ -814,31 +830,47 @@ resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
                                              "args": ["/usr/local/lib/t3os/desktop_mcp.py"]})
 
     def test_failed_screen_probe_never_permits_restart(self):
-        # Stop at the first file transfer. Only run the remote idle check.
+        # Stop at the first write. The preflight must also work with the old client.
         mocks = r"""
 ssh() {
     case "${!#}" in
         hostname) echo box ;;
-        *t3os-space\ list*) bash -c "${!#}" ;;
+        *ActiveState*) bash -c "${!#}" ;;
         *) echo "started update"; return 1 ;;
     esac
 }
-systemctl() { if [[ $screens == fresh ]]; then echo inactive; else echo active; fi; }
-t3os-space() {
+systemctl() {
     case "$screens" in
-        live) echo "1 :101" ;;
-        unknown) return 1 ;;
+        fresh) echo inactive ;;
+        failed) echo failed ;;
+        *) echo active ;;
     esac
 }
+t3os-space() {
+    if [[ $1 == list ]]; then
+        [[ $screens != live ]] || echo "1 :101"
+        [[ $screens != unknown ]]
+        return
+    fi
+    [[ "$*" == "when-idle true" ]] || return 99
+    [[ $screens != old_client ]] || return 2
+    [[ $screens == idle ]]
+}
 export -f systemctl t3os-space
-tar() { :; }
+tar() { return 1; }
 """
         script = mocks + (STICK / "desktop.sh").read_text()
-        for screens in ("fresh", "idle", "live", "unknown"):
-            with self.subTest(screens=screens):
-                result = subprocess.run(["bash", "-c", script, "desktop", "box"],
-                                        env={"screens": screens}, text=True, capture_output=True)
-                self.assertEqual("started update" in result.stdout, screens in ("fresh", "idle"), result.stderr)
+        for screens in ("fresh", "idle", "live", "unknown", "failed", "old_client", "old_daemon", "starting"):
+            for force in ("", "1"):
+                with self.subTest(screens=screens, force=force):
+                    result = subprocess.run(["bash", "-c", script, "desktop", "box"],
+                                            env={"screens": screens, "FORCE": force}, text=True, capture_output=True)
+                    allowed = force == "1" or screens in ("fresh", "idle")
+                    self.assertEqual("started update" in result.stdout, allowed, result.stderr)
+                    if not allowed:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("FORCE=1", result.stderr)
+                        self.assertIn("close live apps", result.stderr)
 
     def test_the_main_screen_does_not_replace_a_forward_of_the_user(self):
         share = (STICK / "desktop.sh").read_text().split("restart t3os-wm t3os-panel t3os-spaced'\n", 1)[1] \
@@ -925,7 +957,7 @@ export -f tailscale
 
     def test_desktop_restores_the_main_screen_after_each_viewer_resize(self):
         script = (STICK / "desktop.sh").read_text()
-        setup = script[script.index("r 'systemctl --user daemon-reload"):script.index("\n# Tailscale would")]
+        setup = script[script.index("r 'systemctl --user daemon-reload &&\n"):script.index("\n# Tailscale would")]
         # As Xvnc does after a viewer changed the size: the name 1440x900 is in use, but not on VNC-0.
         # A mode of our own stays, and a second --addmode works.
         mocks = r"""

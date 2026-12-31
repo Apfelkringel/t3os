@@ -15,21 +15,17 @@ name=$(r hostname)
 # MCP servers keep the old code until their session ends. Wait for an idle box.
 idle() {
   [[ ${FORCE:-} == 1 ]] && return 0
-  # Older boxes may not have the service yet. Only an inactive service or
-  # a successful, empty listing is safe to restart without explicit consent.
-  if ! live=$(r '
+  # Ask before copying any files. An older daemon cannot reserve a restart.
+  if ! r '
     state=$(systemctl --user show t3os-spaced.service -p ActiveState --value) || exit 1
     case "$state" in
       inactive) exit 0 ;;
-      active) t3os-space list ;;
+      active) t3os-space when-idle true ;;
       *) echo "t3os-spaced is $state" >&2; exit 1 ;;
-    esac'); then
-    echo "$name: cannot check live agent screens; FORCE=1 reinstalls and may close live apps" >&2
+    esac'; then
+    echo "$name: cannot reserve a restart. Wait for idle screens. On an older box, FORCE=1 reinstalls and may close live apps" >&2
     exit 1
   fi
-  [[ -z $live ]] && return 0
-  echo "$name: agent screens are live; run again when idle, or with FORCE=1" >&2
-  exit 1
 }
 idle
 
@@ -61,6 +57,19 @@ r 'sudo tee /usr/local/bin/t3os-doctor >/dev/null && sudo chmod 755 /usr/local/b
 r 'sudo /usr/local/sbin/t3os-desktop-setup --enable-services >/dev/null'
 # Sandboxes need unprivileged user namespaces (see 90-t3os.conf).
 r 'sudo sysctl --system >/dev/null'
+# One VNC password for all of this machine's agent screens, kept here. A box
+# keeps the password it has, because another setup machine may have set it.
+if ! r 'test -s ~/.config/t3os/vncpasswd'; then
+  vnc_pw=${T3OS_HOME:-$HOME/.config/t3os}/vnc-password
+  mkdir -p "$(dirname "$vnc_pw")"
+  if [ ! -s "$vnc_pw" ]; then
+    (umask 077 && python3 -c 'import secrets
+print("".join(secrets.choice("abcdefghijkmnopqrstuvwxyz23456789") for _ in range(8)), end="")' >"$vnc_pw")
+  fi
+  r 'mkdir -p ~/.config/t3os && umask 077 && vncpasswd -f >~/.config/t3os/vncpasswd' <"$vnc_pw"
+fi
+# The panel draws the main screen with the box name in this color.
+if [[ -n ${2:-} ]]; then r "cat >~/.config/t3os/color" <<<"$2"; fi
 restart() {
   if [[ ${FORCE:-} == 1 ]]; then
     r "$1"
@@ -77,25 +86,14 @@ groups=$(r 'uid=$(id -u) &&
 [[ -n $groups && $groups != - ]] || { echo "Cannot read the groups of the user manager" >&2; exit 1; }
 for group in render video kvm; do
   if [[ ,$groups, != *",$group,"* ]]; then
-    r 'systemctl --user start t3os-spaced'
+    if [[ ${FORCE:-} != 1 ]]; then
+      r 'systemctl --user daemon-reload && systemctl --user start t3os-spaced'
+    fi
     restart 'sudo systemctl restart user@$(id -u).service'
     sleep 3
     break
   fi
 done
-# One VNC password for all of this machine's agent screens, kept here. A box
-# keeps the password it has, because another setup machine may have set it.
-if ! r 'test -s ~/.config/t3os/vncpasswd'; then
-  vnc_pw=${T3OS_HOME:-$HOME/.config/t3os}/vnc-password
-  mkdir -p "$(dirname "$vnc_pw")"
-  if [ ! -s "$vnc_pw" ]; then
-    (umask 077 && python3 -c 'import secrets
-print("".join(secrets.choice("abcdefghijkmnopqrstuvwxyz23456789") for _ in range(8)), end="")' >"$vnc_pw")
-  fi
-  r 'mkdir -p ~/.config/t3os && umask 077 && vncpasswd -f >~/.config/t3os/vncpasswd' <"$vnc_pw"
-fi
-# The panel draws the main screen with the box name in this color.
-if [[ -n ${2:-} ]]; then r "cat >~/.config/t3os/color" <<<"$2"; fi
 # Older versions set DISPLAY in the running user manager too. New services
 # should start headless. Leave the running T3 server and its sessions alone.
 # xrandr: a main screen with another size gets this one, and its apps stay open. The mode has
