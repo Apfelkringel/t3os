@@ -96,6 +96,8 @@ PATH=/nonexistent
             Path(tmp, "replacement").write_bytes(b"other image\n")
             if scenario == "two":
                 Path(tmp, ".cache/t3os-second.iso").write_bytes(b"second")
+            if scenario == "incomplete":
+                Path(tmp, ".cache/building").touch()
             args = [expected] if expected else []
             # Non-interactive bash cannot trap signals that were ignored on entry
             # (such as SIGHUP under nohup or agent runners), so restore default
@@ -233,6 +235,10 @@ PATH=/nonexistent
         result = self.flash("two", built=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("umount", result.stdout)
+
+    def test_an_incomplete_build_requires_an_explicit_image(self):
+        self.assertNotEqual(self.flash("incomplete", built=True).returncode, 0)
+        self.assertEqual(self.flash("incomplete").returncode, 0)
 
     def test_no_write_without_a_yes_to_this_disk(self):
         for expected in ("", "Backup Plus 8T"):

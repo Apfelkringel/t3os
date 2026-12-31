@@ -54,6 +54,13 @@ base=${BASE_ISO:-$cache/$iso_name}
 stage=$cache/stage
 fail() { echo "build: $*" >&2; exit 1; }
 
+# Downloads, the host key and the default image share this cache.
+mkdir -p "$cache"
+chmod 700 "$cache"
+exec 8>>"$cache/build.lock"
+python3 -I -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX)'
+[[ ${1:-} == fetch || -n ${OUT_ISO:-} ]] || : >"$cache/building"
+
 # Which t3os this is. Git puts the commit into VERSION when it makes a tarball.
 # In a clone, ask Git. A box without a commit could never say where it came from,
 # so stop when there is none.
@@ -256,8 +263,6 @@ fi
 
 fetch_iso
 fetch_layer
-mkdir -p "$cache"
-chmod 700 "$cache"
 [[ ! -L $out && ( ! -e $out || -f $out ) ]] || fail "OUT_ISO must name a regular file"
 out=$(resolve "$out")
 staging=$(resolve "$stage")
@@ -272,7 +277,12 @@ done
 work=$(mktemp -d "$out.build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 # The staging area contains the same credentials as the finished stick.
-rm -rf "$stage"
+if [[ -n ${OUT_ISO:-} ]]; then
+  stage=$(mktemp -d "$cache/stage.XXXXXXXX")
+  trap 'rm -rf "$stage" "$work"' EXIT
+else
+  rm -rf "$stage"
+fi
 mkdir -p "$stage/t3os/root/usr/local/share/t3os"
 cp -R "$here/root/." "$stage/t3os/root/"
 find "$stage/t3os/root" -name .DS_Store -exec rm -f {} +
@@ -294,7 +304,7 @@ done < <(echo "- docs/guide.txt" && grep -v '^#' "$root/docs/guide.txt")
 chmod -R u=rwX,go=rX "$stage/t3os/root"
 
 # The setup machine checks this ID over SSH before it sends credentials.
-build_id=$(date -u +%Y%m%d-%H%M%S)
+build_id=$(date -u +%Y%m%d-%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(4))')
 echo "$build_id" >"$stage/t3os/build-id"
 # The first line of the box's history, see README.md. First boot corrects the time.
 printf '{"time":"%s","kind":"install","version":"%s","stage":"%s","commit":"%s","modified":%s,"build":"%s","by":"installer"}\n' \
@@ -450,6 +460,8 @@ else
 fi
 
 umask 077
+# A named image now has its own files. Other builds can prepare theirs.
+if [[ -n ${OUT_ISO:-} ]]; then exec 8>&-; fi
 # xorriso treats a missing input as a new, empty ISO.
 xorriso -indev "$base" -abort_on WARNING -ls /casper/install-sources.yaml -- -abort_on FAILURE -outdev "$work/image" \
   "${maps[@]}" \
@@ -464,6 +476,7 @@ if [[ -z ${OUT_ISO:-} ]]; then
     done
     rm -f "$old"
   done
+  rm -f "$cache/building"
 fi
 
 # What leaves this computer. The rest, such as the Codex login, is in the plan of

@@ -37,6 +37,7 @@ iso=${ISO:-${isos[0]}}
 [[ -f $iso && -s $iso ]] || fail "no ISO at $iso; run stick/build.sh first"
 # A build can replace the ISO while the user reads the question.
 exec 3<"$iso"
+[[ -n ${ISO:-} || ! -e $here/.cache/building ]] || fail "the last build has not finished. Run stick/build.sh again or set ISO"
 image=$(python3 -I -c 'import os; s = os.fstat(0); print(s.st_size, s.st_mtime_ns)' <&3)
 read -r size modified <<<"$image"
 ((size > 0)) || fail "empty ISO at $iso"

@@ -354,6 +354,48 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(image.read_bytes(), ISO)
 
+    def test_overlapping_builds_pack_only_their_own_settings(self):
+        (self.tmp / "path/xorriso").write_text("""#!/bin/sh
+set -eu
+while [ $# -gt 1 ]; do
+  case $1 in
+    -extract) cp "$HOME/sources" "$3"; exit ;;
+    -outdev) out=$2 ;;
+    -map) if [ "$3" = /t3os ]; then data=$2; fi ;;
+  esac
+  shift
+done
+if [ "$T3OS_USER" = first ]; then
+  T3OS_USER=second OUT_ISO="$HOME/b.iso" "$HOME/stick/build.sh"
+fi
+cat "$data/build-id" "$data/settings" >"$out"
+""")
+        date = self.tmp / "path/date"
+        date.write_text('#!/bin/sh\nif [ "$2" = +%Y%m%d-%H%M%S ]; then echo 20260701-120000; else /bin/date "$@"; fi\n')
+        date.chmod(0o755)
+        first, second = self.tmp / "a.iso", self.tmp / "b.iso"
+        result = self.build(T3OS_USER="first", T3OS_LAYER=str(self.tmp / "id.pub"), OUT_ISO=str(first))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        a, b = first.read_text().splitlines(), second.read_text().splitlines()
+        self.assertIn("T3OS_USER=first", a)
+        self.assertIn("T3OS_USER=second", b)
+        self.assertNotEqual(a[0], b[0])
+        self.assertIn(f"(build {a[0]})", result.stdout)
+        self.assertIn(f"(build {b[0]})", result.stdout)
+        self.assertEqual(list(self.cache.glob("stage.*")), [])
+
+    def test_an_early_failure_leaves_the_previous_image_for_explicit_use_only(self):
+        opts = {"T3OS_LAYER": str(self.tmp / "id.pub")}
+        self.assertEqual(self.build(**opts).returncode, 0)
+        image, = self.cache.glob("t3os-*.iso")
+        self.assertNotEqual(self.build(T3OS_HOSTNAME="bad name", **opts).returncode, 0)
+        self.assertTrue(image.is_file())
+        self.assertTrue((self.cache / "building").exists())
+        self.assertEqual(self.build("fetch", **opts).returncode, 0)
+        self.assertTrue((self.cache / "building").exists())
+        self.assertEqual(self.build(**opts).returncode, 0)
+        self.assertFalse((self.cache / "building").exists())
+
     def test_the_layer_and_first_boot_install_the_same_packages(self):
         lists = re.findall(r"^(\w+)=", (STICK / "root/usr/local/lib/t3os/packages.sh").read_text(), re.M)
         layer = (STICK / "layer.sh").read_text()
