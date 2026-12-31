@@ -102,6 +102,15 @@ class TailscaleTests(unittest.TestCase):
         box.env = {"PATH": path} if path else {}
         return box
 
+    def test_a_rejected_tag_has_a_way_to_join_without_the_tag(self):
+        box = self._box(linux=True)
+        reply = json.dumps({"BackendState": "NeedsLogin", "HaveNodeKey": False})
+        with mock.patch.object(box, "which", return_value="/usr/bin/tailscale"), \
+                mock.patch.object(doctor, "run", return_value=(1, reply, "")), mock.patch.object(Path, "exists", return_value=True):
+            result, detail = doctor.boot_tailscale(box)
+        self.assertEqual(result, doctor.FAIL)
+        self.assertIn("--advertise-tags=", detail)
+
     def test_missing_tailscale_on_linux_does_not_probe_macos_app(self):
         missing = (None, "", "[Errno 2] No such file or directory: \x27/Applications/Tailscale.app/Contents/MacOS/Tailscale\x27")
         with mock.patch.object(doctor, "run", return_value=missing) as run:

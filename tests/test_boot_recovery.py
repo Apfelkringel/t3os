@@ -49,6 +49,38 @@ systemctl() { :; }
 """ + section("tailscale_join() {", "# Two steps install packages")
         return self.boot(code + "\n" + name, **env)
 
+    def test_tailnet_keeps_retrying_only_when_another_try_can_help(self):
+        (self.bin / "python3").symlink_to(shutil.which("python3"))
+        (self.root / "settings").write_text("T3OS_USER=tester\n")
+        (self.root / "tailscale-tags").write_text("tag:box\n")
+        key = self.root / "tailscale-authkey"
+        code = (SBIN / "t3os-tailscale-join").read_text().replace("/etc/t3os/", "./")
+        self.tool("timeout", 'shift; exec "$@"')
+        self.tool("tailscale", r"""
+echo "$1" >>calls
+case $1 in
+  status) printf '{"BackendState":"%s"}\n' "$state" ;;
+  up) [ -z "$error" ] || { echo "$error" >&2; exit 1; } ;;
+esac
+""")
+        for state, error, retry in (
+                ("Running", "", False), ("NeedsLogin", "", False),
+                ("NeedsLogin", "requested tags [tag:box] are invalid or not permitted", False),
+                ("NeedsLogin", "invalid key", False), ("NeedsLogin", "authkey has expired", False),
+                ("NeedsLogin", "invalid_client: rejected", False),
+                ("NeedsLogin", "connect: operation not permitted", True),
+                ("NeedsLogin", "x509: certificate has expired or is not yet valid", True)):
+            with self.subTest(state=state, error=error):
+                key.write_text("test-only\n")
+                calls = self.root / "calls"
+                calls.write_text("")
+                result = subprocess.run(["sh", "-c", code], cwd=self.root, timeout=5, text=True, capture_output=True,
+                                        env={"PATH": str(self.bin), "state": state, "error": error})
+                self.assertEqual(result.returncode, int(retry), result.stderr)
+                self.assertEqual(key.exists(), retry)
+                expected = ["status"] if state == "Running" else ["status", "up"] if error else ["status", "up", "set"]
+                self.assertEqual(calls.read_text().splitlines(), expected)
+
     def test_only_complete_nonempty_downloads_run(self):
         self.tool("curl", r"""
 echo "$*" >>request

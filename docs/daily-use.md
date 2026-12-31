@@ -158,12 +158,13 @@ ssh t3os 'sudo rm -f /var/lib/t3os/done /var/lib/t3os/tools.done && sudo systemc
 ssh t3os 'tail -n 20 /var/lib/t3os/*.log'
 ```
 
-**The screen says `Tailscale not joined`.** The key on the stick was wrong, too old or
-used before. On your own network, run this and open the link. The second command shares
-the agent screens on your tailnet:
+**The screen says `Tailscale not joined`.** The key may be wrong, old or used before.
+Tailscale can also refuse a tag from the stick. For a first sign-in without the stick's tags,
+run this on your own network and open the link. The second command shares the agent screens
+on your tailnet:
 
 ```sh
-ssh -t t3os 'sudo tailscale up --operator=$USER'
+ssh -t t3os 'sudo tailscale up --operator=$USER --advertise-tags='
 stick/desktop.sh t3os
 ```
 

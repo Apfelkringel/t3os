@@ -5,6 +5,17 @@
 set -eu
 key=/etc/t3os/tailscale-authkey
 [ -s "$key" ] || exit 0
+if reply=$(timeout 10 tailscale status --json 2>/dev/null) && printf %s "$reply" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+sys.exit(not isinstance(data, dict) or data.get("BackendState") != "Running")
+'; then
+  rm -f "$key"
+  exit 0
+fi
 . /etc/t3os/settings
 tags=$(cat /etc/t3os/tailscale-tags 2>/dev/null || true)
 # No --hostname: it pins the name. Without it, Tailscale uses the system name.
@@ -14,8 +25,11 @@ out=$(tailscale up --auth-key="file:$key" \
   echo "$out" >&2
   # A wrong, used or expired key never works. Stop, because each try also ends the
   # `tailscale up` of a person who signs in by hand.
-  case $out in *"invalid key"*) rm -f "$key" && exit 0 ;; esac
+  if printf '%s\n' "$out" | grep -qiE 'invalid key|invalid_client|unauthorized_client|auth ?key (has )?expired|requested tags? .* (invalid|not permitted)|invalid tag'; then
+    rm -f "$key"
+    exit 0
+  fi
   exit 1
 }
-tailscale set --auto-update || true
+timeout 30 tailscale set --auto-update || true
 rm -f "$key"
