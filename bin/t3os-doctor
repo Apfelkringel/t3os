@@ -22,6 +22,7 @@ import argparse
 import email.utils
 import ipaddress
 import json
+import math
 import os
 import platform
 import pwd
@@ -364,12 +365,22 @@ def boot_clock(box: Box) -> Result:
         start = time.time()
         rc, out, _ = run(["curl", "-sS", "-I", "-m", "5", "-w",
                           "\nT3TIMING %{time_appconnect} %{time_starttransfer}\n", url], timeout=6)
-        date = re.search(r"^date:\s*(.+?)\s*$", out, re.I | re.M)
-        timing = re.search(r"^T3TIMING ([\d.]+) ([\d.]+)", out, re.M)
-        if rc == 0 and date and timing:
+        dates = re.findall(r"^date:[ \t]*(.*)$", out, re.I | re.M)
+        ages = re.findall(r"^age:[ \t]*(.*)$", out, re.I | re.M)
+        timing = re.search(r"^T3TIMING ([\d.]+) ([\d.]+)$", out, re.M)
+        if rc != 0 or not timing or len(dates) != 1 or (ages and [a.strip() for a in ages] != ["0"]):
+            continue
+        try:
             local = start + (float(timing.group(1)) + float(timing.group(2))) / 2
-            offset = local - (email.utils.parsedate_to_datetime(date.group(1)).timestamp() + 0.5)
-            return (WARN if abs(offset) > 2 else OK), f"{offset:+.1f}s"
+            remote = email.utils.parsedate_to_datetime(dates[0].strip())
+            if remote.tzinfo is None:
+                continue
+            offset = local - (remote.timestamp() + 0.5)
+        except (ValueError, TypeError, OverflowError, OSError):
+            continue
+        if not math.isfinite(offset):
+            continue
+        return (WARN if abs(offset) > 2 else OK), f"{offset:+.1f}s"
     return WARN, "no time reference reachable"
 
 

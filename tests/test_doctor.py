@@ -53,6 +53,28 @@ class TimeTests(unittest.TestCase):
                 self.assertEqual(doctor.boot_time_sync(None)[0], expected)
                 run.assert_called_once_with(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], timeout=3)
 
+    def test_invalid_time_data_falls_back_to_next_source(self):
+        # 2026-01-01T00:00:00Z = 1767225600.0
+        good = "HTTP/2 200\ndate: Thu, 01 Jan 2026 00:00:00 GMT\n\nT3TIMING 0.1 0.3\n"
+        bad_sources = (
+            ("cached", good.replace("HTTP/2 200", "HTTP/2 200\nAge: 60")),
+            ("duplicate", good.replace("HTTP/2 200", "HTTP/2 200\ndate: Thu, 01 Jan 2026 10:00:00 GMT")),
+            ("malformed_date", "HTTP/2 200\ndate: not-a-date\n\nT3TIMING 0.1 0.3\n"),
+            ("out_of_range_date", "HTTP/2 200\ndate: Thu, 99 Jan 2026 00:00:00 GMT\n\nT3TIMING 0.1 0.3\n"),
+            ("naive_date", "HTTP/2 200\ndate: Thu, 01 Jan 2026 00:00:00\n\nT3TIMING 0.1 0.3\n"),
+            ("malformed_timing", "HTTP/2 200\ndate: Thu, 01 Jan 2026 00:00:00 GMT\n\nT3TIMING 1.2.3 0.3\n"),
+        )
+        for name, bad in bad_sources:
+            with self.subTest(case=name), \
+                    mock.patch.object(doctor.time, "time", return_value=1767225600.3), \
+                    mock.patch.object(doctor, "run", side_effect=[(0, bad, ""), (0, good, "")]) as run:
+                self.assertEqual(doctor.boot_clock(None), (doctor.OK, "+0.0s"))
+                self.assertEqual(run.call_count, 2)
+
+        with mock.patch.object(doctor.time, "time", return_value=1767225600.3), \
+                mock.patch.object(doctor, "run", side_effect=[(0, bad_sources[0][1], ""), (0, bad_sources[0][1], "")]):
+            self.assertEqual(doctor.boot_clock(None), (doctor.WARN, "no time reference reachable"))
+
 
 class TailscaleTests(unittest.TestCase):
     def _box(self, linux: bool, path: str = "") -> doctor.Box:
