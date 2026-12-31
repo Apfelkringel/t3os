@@ -714,10 +714,61 @@ class DesktopMcpTests(unittest.TestCase):
     def test_a_sign_is_sent_by_its_code_because_xdotool_knows_only_names(self):
         server = load_server()
         calls = []
-        with mock.patch.object(server, "run", lambda *args, **_: calls.append(args) or b""):
-            server.key("ctrl++ + ctrl+- ctrl+/ ctrl+shift++ ctrl+a Page_Down €")
-        self.assertEqual(calls, [("xdotool", "key", "--", "ctrl+U002B", "U002B", "ctrl+U002D", "ctrl+U002F",
-                                  "ctrl+shift+U002B", "ctrl+a", "Page_Down", "€")])
+        keymap = (b"     20    \t0x002d (minus)\t0x005f (underscore)\t\n"
+                  b"     21    \t0x003d (equal)\t0x002b (plus)\t\n"
+                  b"     61    \t0x002f (slash)\t0x003f (question)\t\n")
+
+        def run(*args, **_):
+            calls.append(args)
+            return keymap if args == ("xmodmap", "-pk") else b""
+
+        with mock.patch.object(server, "run", run):
+            self.assertEqual(server.key("ctrl++ + ctrl+- ctrl+/ ctrl+shift++ ctrl+a Page_Down €"), "ok")
+        self.assertEqual(calls, [
+            ("xmodmap", "-pk"),
+            ("xdotool", "key", "--", "ctrl+U002B", "U002B", "ctrl+U002D", "ctrl+U002F",
+             "ctrl+shift+U002B", "ctrl+a", "Page_Down", "€"),
+        ])
+
+    def test_an_unmapped_sign_fails_before_any_key_or_modifier_is_sent(self):
+        keymap = (b"There are 4 KeySyms per KeyCode; KeyCodes range from 8 to 255.\n\n"
+                  b"     20    \t0x002d (minus)\t0x005f (underscore)\t\n"
+                  b"     21    \t0x002b0 (not_plus)\t0x100002b (other)\t0x003d (0x002b)\t\n")
+        for keys in ("+", "ctrl++", "ctrl+a +", "- +"):
+            server = load_server()
+            with self.subTest(keys=keys), mock.patch.object(server, "run", return_value=keymap) as run:
+                with self.assertRaisesRegex(RuntimeError, r"No key for '\+'"):
+                    server.key(keys)
+                run.assert_called_once_with("xmodmap", "-pk")
+
+    def test_a_stop_or_replaced_screen_during_sign_check_prevents_input(self):
+        keymap = b"     21    \t0x003d (equal)\t0x002b (plus)\t\n"
+        server = load_server()
+        server.SHARED_DISPLAY = ":99"
+        server.calling.id = 7
+
+        def stop_during_query(argv, **kwargs):
+            server.cancellations.setdefault(7, threading.Event()).set()
+            return subprocess.CompletedProcess(argv, 0, keymap, b"")
+
+        with mock.patch.object(subprocess, "run", side_effect=stop_during_query) as run:
+            with self.assertRaisesRegex(RuntimeError, "Stopped"):
+                server.key("ctrl++")
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ("xmodmap", "-pk"))
+
+        server = load_server()
+        server.SHARED_DISPLAY = None
+        server.space.update(n=1, display=":101", conn=mock.Mock(), io=mock.Mock())
+        with mock.patch.object(server, "daemon", return_value={"n": 1, "display": ":101", "conn": mock.Mock()}), \
+                mock.patch.object(server, "owned", return_value=True), \
+                mock.patch.object(server, "answers", side_effect=[True, False]), \
+                mock.patch.object(server, "open", mock.mock_open(read_data="agent\n"), create=True), \
+                mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, keymap, b"")) as run:
+            with self.assertRaisesRegex(RuntimeError, "screen was replaced"):
+                server.key("ctrl++")
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ("xmodmap", "-pk"))
 
     def test_keypad_digits_do_not_toggle_num_lock(self):
         server = load_server()

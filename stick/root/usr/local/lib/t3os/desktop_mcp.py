@@ -528,15 +528,34 @@ def without_alt(keys: str) -> str:
     return re.sub(names, keycode, keys)
 
 
+def check_mapped_signs(signs: list[str]) -> None:
+    """Refuses rewritten ASCII punctuation that has no key on this layout.
+    xdotool would bind a spare key and clear it before a slow app reads it."""
+    if not signs:
+        return
+    mapped = set(run("xmodmap", "-pk").decode(errors="replace").lower().split())
+    missing = [sign for sign in dict.fromkeys(signs) if f"0x{ord(sign):04x}" not in mapped]
+    if missing:
+        names = ", ".join(repr(sign) for sign in missing)
+        raise RuntimeError(told(f"No key for {names} on this keyboard layout. No key was pressed."))
+
+
 @tool
 def key(keys: str) -> str:
     """Press keys. Use xdotool syntax. Examples: "Return", "ctrl+l", "alt+Tab".
     For keys in order, use "ctrl+a BackSpace"."""
     # xdotool knows ASCII punctuation only by name: it drops the last "+" of "ctrl++" and refuses "ctrl+-" and "ctrl+/".
-    keys = re.sub(r"(?<![^\s+])(?![a-zA-Z0-9])[!-~](?!\S)", lambda sign: f"U{ord(sign[0]):04X}", keys)
+    signs: list[str] = []
+
+    def rewrite_sign(match: re.Match) -> str:
+        signs.append(match[0])
+        return f"U{ord(match[0]):04X}"
+
+    keys = re.sub(r"(?<![^\s+])(?![a-zA-Z0-9])[!-~](?!\S)", rewrite_sign, keys)
     keys = re.sub(r"\bKP_([0-9])\b", r"\1", keys)
     keys = re.sub(r"\bKP_Decimal\b", "period", keys)
     with action("No key was pressed."):
+        check_mapped_signs(signs)
         run("xdotool", "key", "--", *without_alt(keys).split())
     return told()
 
