@@ -451,15 +451,41 @@ def drag(x1: int, y1: int, x2: int, y2: int) -> str:
                  *end, "mouseup", "1", wait_for="1", target=(x2, y2))
 
 
+def keyboard(*args: str) -> bytes:
+    """Runs the X11 keyboard helper on this session's screen."""
+    return run(sys.executable, "-IS", os.path.join(os.path.dirname(__file__), "x11_keyboard.py"),
+               *args, timeout=10)
+
+
+@contextlib.contextmanager
+def without_caps_lock(stopped: str = "No further input was sent."):
+    """Clears Caps Lock during keyboard input and restores it afterwards."""
+    check_stop(stopped)
+    locked = keyboard("clear-caps").strip() == b"1"
+    try:
+        yield
+    except BaseException:
+        if locked:
+            with contextlib.suppress(Exception):
+                keyboard("restore-caps")
+        raise
+    else:
+        if locked:
+            keyboard("restore-caps")
+
+
 def type_keys(text: str) -> None:
+    if not text:
+        return
     # In parts, because xdotool types all that it got, also after the person stopped the agent.
     # Each Return key is a part of its own, so a stop in the middle of a line does not run it.
-    while text:
-        check_stop("Only a part of the text was typed.")
-        # It types about 140 characters per second. Leave room for a busy box.
-        end = 1 if text[0] == "\r" else len(text[:100].split("\r")[0])
-        run("xdotool", "type", "--delay", "12", "--", text[:end], timeout=33)
-        text = text[end:]
+    with without_caps_lock():
+        while text:
+            check_stop("Only a part of the text was typed.")
+            # It types about 140 characters per second. Leave room for a busy box.
+            end = 1 if text[0] == "\r" else len(text[:100].split("\r")[0])
+            run("xdotool", "type", "--delay", "12", "--", text[:end], timeout=33)
+            text = text[end:]
 
 
 def set_keys(codes: list[str], names: list[str]) -> None:
@@ -554,9 +580,13 @@ def key(keys: str) -> str:
     keys = re.sub(r"(?<![^\s+])(?![a-zA-Z0-9])[!-~](?!\S)", rewrite_sign, keys)
     keys = re.sub(r"\bKP_([0-9])\b", r"\1", keys)
     keys = re.sub(r"\bKP_Decimal\b", "period", keys)
+    toggles_lock = any(part in ("Caps_Lock", "Shift_Lock") for token in keys.split() for part in token.split("+"))
     with action("No key was pressed."):
         check_mapped_signs(signs)
-        run("xdotool", "key", "--", *without_alt(keys).split())
+        resolved = without_alt(keys).split()
+        ctx = contextlib.nullcontext() if toggles_lock else without_caps_lock("No key was pressed.")
+        with ctx:
+            run("xdotool", "key", "--", *resolved)
     return told()
 
 

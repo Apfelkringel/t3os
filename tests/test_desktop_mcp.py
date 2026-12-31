@@ -16,13 +16,18 @@ from pathlib import Path
 from unittest import mock
 
 SERVER = Path(__file__).resolve().parent.parent / "stick/root/usr/local/lib/t3os/desktop_mcp.py"
+KEYBOARD = SERVER.with_name("x11_keyboard.py")
+
+
+def load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def load_server():
-    spec = importlib.util.spec_from_file_location("desktop_mcp", SERVER)
-    server = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(server)
-    return server
+    return load_module("desktop_mcp", SERVER)
 
 
 def talk(*messages: dict) -> dict:
@@ -232,6 +237,8 @@ class DesktopMcpTests(unittest.TestCase):
         calls = []
 
         def run(*args: str, timeout: float = 30) -> bytes:
+            if args[:3] == (sys.executable, "-IS", str(KEYBOARD)):
+                return b""
             calls.append(args)
             return b"keycode   8 =\nkeycode  38 = a A a A\nkeycode  97 =\n" if args[1] == "-pke" else b""
 
@@ -267,6 +274,7 @@ class DesktopMcpTests(unittest.TestCase):
         self.assertEqual(run.call_args_list, [
             mock.call("xmodmap", "-pke"),
             mock.call("xmodmap", "-e", "keycode 8 = U518D NoSymbol NoSymbol NoSymbol 0x10005433"),
+            mock.call(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10),
             mock.call("xdotool", "type", "--delay", mock.ANY, "--", "再", timeout=mock.ANY),
             mock.call("xmodmap", "-e", "keycode 8 = ", "-e", "keycode 97 = ")])
 
@@ -275,6 +283,8 @@ class DesktopMcpTests(unittest.TestCase):
         server.SHARED_DISPLAY = ":101"
 
         def run(*args, timeout=30):
+            if args[:3] == (sys.executable, "-IS", str(KEYBOARD)):
+                return b""
             action = "release" if args[0] == sys.executable else args[1]
             if action == "getdisplaygeometry":
                 return b"1440 900"
@@ -309,6 +319,8 @@ class DesktopMcpTests(unittest.TestCase):
         first, resume, order = threading.Event(), threading.Event(), []
 
         def type_part(*args, **kwargs):
+            if args[0] != "xdotool":
+                return b""
             first.set()
             self.assertTrue(resume.wait(5))
             order.append(args[-1])
@@ -335,6 +347,8 @@ class DesktopMcpTests(unittest.TestCase):
                 server.SHARED_DISPLAY = ":99"
 
                 def run(*args, timeout=30):
+                    if args[0] != "xdotool":
+                        return b""
                     typed.append(args[-1])
                     begun.set()
                     self.assertTrue(read.wait(10))
@@ -361,6 +375,8 @@ class DesktopMcpTests(unittest.TestCase):
         server.SHARED_DISPLAY, server.calling.id = ":99", 7
 
         def run(*args, timeout=30):
+            if args[0] != "xdotool":
+                return b""
             typed.append(args[-1])
             server.cancellations.setdefault(7, threading.Event()).set()
             return b""
@@ -700,6 +716,8 @@ class DesktopMcpTests(unittest.TestCase):
         calls = []
 
         def run(*args: str, timeout: float = 30) -> bytes:
+            if args[:3] == (sys.executable, "-IS", str(KEYBOARD)):
+                return b""
             calls.append(args)
             return (b"keycode  67 = F1 F1 F1 F1 F1 F1 XF86Switch_VT_1\nkeycode  70 = F4 F4\n"
                     b"keycode  76 = F10 F10\nkeycode  86 = KP_Add KP_Add\n") if args[0] == "xmodmap" else b""
@@ -719,6 +737,8 @@ class DesktopMcpTests(unittest.TestCase):
                   b"     61    \t0x002f (slash)\t0x003f (question)\t\n")
 
         def run(*args, **_):
+            if args[:3] == (sys.executable, "-IS", str(KEYBOARD)):
+                return b""
             calls.append(args)
             return keymap if args == ("xmodmap", "-pk") else b""
 
@@ -772,9 +792,144 @@ class DesktopMcpTests(unittest.TestCase):
 
     def test_keypad_digits_do_not_toggle_num_lock(self):
         server = load_server()
-        with mock.patch.object(server, "run") as run:
+        with mock.patch.object(server, "run", return_value=b"") as run:
             server.key("KP_7 ctrl+KP_0 KP_Decimal KP_Home")
-        run.assert_called_once_with("xdotool", "key", "--", "7", "ctrl+0", "period", "KP_Home")
+        self.assertEqual(run.call_args_list, [
+            mock.call(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10),
+            mock.call("xdotool", "key", "--", "7", "ctrl+0", "period", "KP_Home"),
+        ])
+
+    def test_caps_lock_is_cleared_during_typing_and_keys_and_restored_afterwards(self):
+        server = load_server()
+        server.SHARED_DISPLAY = ":99"
+        calls = []
+
+        def run(*args, timeout=30):
+            calls.append(args)
+            if args[:3] == (sys.executable, "-IS", str(KEYBOARD)) and args[3] == "clear-caps":
+                return b"1"
+            return b""
+
+        with mock.patch.object(server, "run", run):
+            self.assertEqual(server.type_text("Pass-Word42"), "ok")
+            self.assertEqual(server.key("a Return ctrl+d"), "ok")
+        self.assertEqual([c[3] if c[:3] == (sys.executable, "-IS", str(KEYBOARD)) else c[:2] for c in calls], [
+            "clear-caps", ("xdotool", "type"), "restore-caps",
+            "clear-caps", ("xdotool", "key"), "restore-caps",
+        ])
+
+        # A failure while typing still restores Caps Lock without hiding the error.
+        calls.clear()
+
+        def fail_on_type(*args, timeout=30):
+            calls.append(args)
+            if args[:2] == ("xdotool", "type"):
+                raise RuntimeError("The window lost focus.")
+            return b"1" if args[-1] == "clear-caps" else b""
+
+        with mock.patch.object(server, "run", fail_on_type):
+            with self.assertRaisesRegex(RuntimeError, "lost focus"):
+                server.type_text("Pass-Word42")
+        self.assertEqual([c[3] if c[:3] == (sys.executable, "-IS", str(KEYBOARD)) else c[:2] for c in calls], [
+            "clear-caps", ("xdotool", "type"), "restore-caps",
+        ])
+
+        # Cancelling mid-typing still restores Caps Lock without sending further input.
+        calls.clear()
+        server.calling.id = 7
+
+        def cancel_after_first_chunk(argv, **kwargs):
+            calls.append(tuple(argv))
+            if argv[:2] == ("xdotool", "getwindowfocus"):
+                return subprocess.CompletedProcess(argv, 0, b"42\n", b"")
+            if argv[:2] == ("xdotool", "type"):
+                server.cancellations.setdefault(7, threading.Event()).set()
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            out = b"1" if argv[-1] == "clear-caps" else b""
+            return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        try:
+            with mock.patch.object(subprocess, "run", side_effect=cancel_after_first_chunk):
+                with self.assertRaisesRegex(RuntimeError, "Stopped"):
+                    server.type_text("one\ntwo")
+        finally:
+            server.cancellations.pop(7, None)
+            del server.calling.id
+        self.assertEqual([c[-1] if c[0] == sys.executable else c[:2] for c in calls], [
+            "clear-caps", ("xdotool", "getwindowfocus"), ("xdotool", "type"), "restore-caps",
+        ])
+
+        # Explicit Caps_Lock / Shift_Lock key presses are not suppressed or undone.
+        calls.clear()
+        with mock.patch.object(server, "run", run):
+            self.assertEqual(server.key("Caps_Lock"), "ok")
+            self.assertEqual(server.key("shift+Shift_Lock"), "ok")
+        self.assertEqual(calls, [
+            ("xdotool", "key", "--", "Caps_Lock"),
+            ("xdotool", "key", "--", "shift+Shift_Lock"),
+        ])
+
+    def test_failed_caps_lock_query_aborts_before_typing_or_pressing_keys(self):
+        server = load_server()
+        server.SHARED_DISPLAY = ":99"
+        with mock.patch.object(server, "run", side_effect=RuntimeError("cannot read Caps Lock state")) as run:
+            for call in (lambda: server.type_text("Hello"), lambda: server.key("a")):
+                run.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, "cannot read Caps Lock state"):
+                    call()
+                run.assert_called_once_with(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10)
+
+    def test_caps_lock_restore_never_runs_on_a_replacement_screen(self):
+        server = load_server()
+        server.SHARED_DISPLAY = None
+        server.space.update(n=1, display=":101", conn=mock.Mock(), io=mock.Mock())
+        calls = []
+
+        def fake_subprocess(argv, **kwargs):
+            calls.append(tuple(argv))
+            out = b"1" if argv[-1] == "clear-caps" else b"42\n"
+            return subprocess.CompletedProcess(argv, 0, out, b"")
+
+        # Screen dies after clear-caps, before xdotool runs; neither xdotool nor restore-caps may run on the new screen.
+        with mock.patch.object(server, "daemon", return_value={"n": 1, "display": ":101", "conn": mock.Mock()}), \
+                mock.patch.object(server, "owned", return_value=True), \
+                mock.patch.object(server, "answers", side_effect=[True, False, False]), \
+                mock.patch.object(server, "open", mock.mock_open(read_data="agent\n"), create=True), \
+                mock.patch.object(subprocess, "run", side_effect=fake_subprocess):
+            with self.assertRaisesRegex(RuntimeError, "screen was replaced"):
+                server.key("a")
+        self.assertEqual(calls, [(sys.executable, "-IS", str(KEYBOARD), "clear-caps")])
+
+    def test_x11_keyboard_helper_checks_xkb_state_and_only_changes_lock_mask(self):
+        helper = load_module("x11_keyboard", KEYBOARD)
+        fake_x11 = mock.MagicMock()
+        fake_x11.XOpenDisplay.return_value = 0x1234
+
+        # Failed XkbGetState must exit with an error rather than pretending Caps Lock is off.
+        fake_x11.XkbGetState.return_value = 1
+        with mock.patch.object(helper.ctypes, "CDLL", return_value=fake_x11):
+            with self.assertRaisesRegex(SystemExit, "cannot read Caps Lock state"):
+                helper.clear_caps_lock()
+        fake_x11.XkbLockModifiers.assert_not_called()
+        fake_x11.XCloseDisplay.assert_called_once_with(0x1234)
+
+        # When both Caps Lock (0x02) and Num Lock (0x10) are on, only LockMask (0x02) is cleared and restored.
+        fake_x11.reset_mock()
+
+        def fill_state(_display, _dev, state_ptr):
+            state_ptr._obj.locked_mods = helper.LOCK_MASK | 0x10
+            return 0
+
+        fake_x11.XkbGetState.side_effect = fill_state
+        fake_x11.XkbLockModifiers.return_value = 1
+        with mock.patch.object(helper.ctypes, "CDLL", return_value=fake_x11):
+            self.assertTrue(helper.clear_caps_lock())
+            helper.restore_caps_lock()
+        self.assertEqual(fake_x11.XkbLockModifiers.call_args_list, [
+            mock.call(0x1234, helper.XKB_USE_CORE_KBD, helper.LOCK_MASK, 0),
+            mock.call(0x1234, helper.XKB_USE_CORE_KBD, helper.LOCK_MASK, helper.LOCK_MASK),
+        ])
+        self.assertIn("usr/local/lib/t3os/x11_keyboard.py", (SERVER.parents[5] / "desktop.sh").read_text())
 
     def test_a_folder_in_tmp_from_another_account_is_refused(self):
         spec = importlib.util.spec_from_file_location("desktop_mcp", SERVER)
