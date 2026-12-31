@@ -442,7 +442,12 @@ packages() {
   index=$cache/$1-$2-Packages
   curl -fsS "$archive/dists/$1/$2/binary-amd64/Packages.gz" | gzip -dc >"$index"
 }
-field() { awk -v RS= -v p="$1" '$0 ~ "(^|\n)Package: " p "\n"' "$index" | sed -n "s/^$2: //p" | head -n 1; }
+field() { # <package> <field>
+  awk -v RS= -F '\n' -v package="Package: $1" -v field="$2: " '
+    index("\n" $0 "\n", "\n" package "\n") {
+      for (i = 1; i <= NF; i++) if (index($i, field) == 1) { print substr($i, length(field) + 1); exit }
+    }' "$index"
+}
 # Downloads a package from the current index into the stick's debs/, checked against the index.
 fetch() {
   local path file hash
@@ -464,10 +469,10 @@ if [[ -z $layer ]]; then
   # The image, its modules, and every linux-main-modules-* package (zfs,
   # v4l2loopback, ...), which the modules package depends on.
   kernel=$(field linux-image-generic Depends | tr ',' '\n' |
-    LC_ALL=C grep -oE 'linux-(image|modules|main-modules-[a-z0-9]+)-[0-9][^ ]*')
-  for pkg in $kernel; do fetch "$pkg"; done
-  [[ $kernel == *linux-image-* && $kernel == *linux-modules-* ]] ||
+    LC_ALL=C grep -oE 'linux-(image|modules|main-modules-[a-z0-9]+)-[0-9][^ ]*') &&
+    [[ $kernel == *linux-image-* && $kernel == *linux-modules-* ]] ||
     fail "no kernel image or modules in linux-image-generic"
+  for pkg in $kernel; do fetch "$pkg"; done
 fi
 
 # The menu starts the install by itself only when the internal disks are empty.

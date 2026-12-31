@@ -118,6 +118,20 @@ class StampTests(unittest.TestCase):
         self.assertTrue(iso.endswith("-modified.iso"), iso)
         self.assertIn("stick/root/etc/new", out)
 
+    def test_a_missing_kernel_says_so(self):
+        for index, message in ((INDEX.replace("Package: linux-image-generic", "Package: other"), "no kernel image or modules"),
+                               (INDEX.replace("Package: linux-modules-", "Package: other-"), "no file or checksum for linux-modules-7.3.0-15-generic")):
+            with self.subTest(message=message):
+                (self.tmp / "index.gz").write_bytes(gzip.compress(index.encode()))
+                result = subprocess.run([self.clone / "stick/build.sh"], env=self.env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_a_package_that_is_in_the_index_many_times(self):  # more than a pipe holds
+        more = "\nPackage: linux-image-generic\nDepends: linux-image-7.3.0-15-generic, linux-modules-7.3.0-15-generic\n" * 5000
+        (self.tmp / "index.gz").write_bytes(gzip.compress((INDEX + more).encode()))
+        self.build(self.clone)
+
     def test_a_corrupt_cached_package_gets_replaced_on_the_next_build(self):
         package = self.clone / "stick/.cache/debs/image.deb"
         package.parent.mkdir(parents=True)
