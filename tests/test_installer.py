@@ -316,12 +316,11 @@ set -euo pipefail
 PATH=/nonexistent  # Never run a real disk tool, even if the installer changes.
 vg=ubuntu-vg-1  # storage() looks it up
 vg_gib() { echo "$remaining"; }
-lvs() { [[ $1 == "$vg/$existing" ]]; }
+volumes=$existing
 lvcreate() {
     echo "$@"
     if [[ $3 == t3 ]]; then
         remaining=$((remaining - ${5%g}))
-        existing=t3
     fi
 }
 make_data_volumes
@@ -358,7 +357,7 @@ vg=ubuntu-vg-1
 vg_gib() { echo "$group_gib"; }
 root_gib() { echo "$((group_gib < 200 ? group_gib / 2 : 100))"; }
 awk() { echo "$ram_gib"; }
-lvs() { return 1; }
+volumes=
 lvcreate() { echo "$@"; }
 blkid() { [[ $* == *swap.img ]] || echo swap; }
 fallocate() { echo "$@"; }

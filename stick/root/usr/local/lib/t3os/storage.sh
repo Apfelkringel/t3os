@@ -3,6 +3,18 @@
 # Leave other disks alone, even when the user chose ERASE. Another disk can have an
 # ubuntu-vg of its own, from an older Ubuntu or t3os. The installer then calls the
 # new group ubuntu-vg-1.
+storage_layout() {
+  local root
+  root=$(findmnt -nro SOURCE /)
+  [[ -n $root ]] || return 1
+  vg=$(lvs --noheadings -o vg_name "$root" | tr -d ' ')
+  [[ $vg =~ ^[[:alnum:]_+.][[:alnum:]_+.-]*$ ]] || return 1
+  # A failed lookup of a single volume looks just like a missing volume.
+  volumes=$(lvs --noheadings -o lv_name "$vg" | awk 'NF { printf "%s ", $1 }')
+  [[ -n $volumes ]]
+}
+has_volume() { [[ " $volumes " == *" $1 "* ]]; }
+
 vg_gib() {
   vgs --noheadings --nosuffix --units b -o "$1" "$vg" | awk '{print int($1 / 1073741824)}'
 }
@@ -17,7 +29,7 @@ make_swap() {
   ((size <= disk / 8)) || size=$((disk / 8))
   # The installer gives half of a small disk to /, and up to 100 GiB of a larger one. t3os uses
   # less than 20. So swap goes there as a file if that leaves 40 GiB, and /home gets its space.
-  if ((size < 32 && $(root_gib) - size >= 40)) && ! lvs "$vg/swap" &>/dev/null; then
+  if ((size < 32 && $(root_gib) - size >= 40)) && ! has_volume swap; then
     swap=/swap.img in_root=$size
     [[ $(blkid -p -s TYPE -o value $swap) == swap ]] || {
       fallocate -l "${size}g" $swap
@@ -27,23 +39,24 @@ make_swap() {
     return
   fi
   swap=/dev/$vg/swap
-  lvs "$vg/swap" &>/dev/null || lvcreate -y -n swap -L "${size}g" "$vg"
+  has_volume swap || lvcreate -y -n swap -L "${size}g" "$vg"
   [[ $(blkid -s TYPE -o value "$swap") == swap ]] || mkswap -L swap "$swap"
 }
 
 # On a retry the LV can already exist, even if the next mkfs or mount failed.
 make_data_volumes() {
   local size free
-  lvs "$vg/home" &>/dev/null && return 0
+  has_volume home && return 0
   free=$(vg_gib vg_free)
   # T3 Code's data gets a quarter of the space, 32 to 128 GiB, so a full /home
   # cannot stop its database. A small disk has one volume.
   # What a swap file saves in the volume group is for /home, so it does not count here.
-  if ((free - ${in_root:-0} >= 64)) && ! lvs "$vg/t3" &>/dev/null; then
+  if ((free - ${in_root:-0} >= 64)) && ! has_volume t3; then
     size=$((free / 4))
     ((size >= 32)) || size=32
     ((size <= 128)) || size=128
     lvcreate -y -n t3 -L "${size}g" "$vg"
+    volumes+=" t3"
   fi
   lvcreate -y -n home -l 100%FREE "$vg"
 }
@@ -90,9 +103,22 @@ mount_storage() {
   check_mount "$source" "$target"
 }
 
+# On a later boot, nofail in fstab can leave the recovery copy of /home visible.
+check_storage() {
+  local vg volumes d
+  storage_layout
+  check_mount "/dev/$vg/home" /home
+  if has_volume t3; then
+    check_mount "/dev/$vg/t3" /var/lib/t3
+    for d in userdata runtime; do
+      check_mount "/var/lib/t3/$d" "/home/${user:?}/.t3/$d"
+    done
+  fi
+}
+
 storage() {
-  local vg home=/home/${user:?} d tmp uid swap in_root
-  vg=$(lvs --noheadings -o vg_name "$(findmnt -no SOURCE /)" | tr -d ' ')
+  local vg volumes home=/home/${user:?} d tmp uid swap in_root
+  storage_layout
   uid=$(id -u "$user")
   make_swap
   make_data_volumes
@@ -113,7 +139,7 @@ storage() {
 
   # T3 Code makes its update backups with reflinks, so the database and the
   # backups (runtime/db-backup) share this volume.
-  if lvs "$vg/t3" &>/dev/null; then
+  if has_volume t3; then
     [[ $(blkid -s TYPE -o value "/dev/$vg/t3") == xfs ]] || mkfs.xfs -m reflink=1 -L t3 "/dev/$vg/t3"
     mount_storage "/dev/$vg/t3" /var/lib/t3 xfs noatime
     install -d -m 700 -o "$user" -g "$user" "$home/.t3"

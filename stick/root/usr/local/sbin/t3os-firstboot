@@ -245,6 +245,7 @@ current=repair_packages
 repair_packages
 
 step storage "setting up swap, T3 Code and /home"
+check_storage
 step name "setting the hostname"
 current=online
 online

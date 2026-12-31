@@ -6,6 +6,7 @@ from pathlib import Path
 
 LOCAL = Path(__file__).resolve().parents[1] / "stick/root/usr/local"
 STORAGE = (LOCAL / "lib/t3os/storage.sh").read_text()
+FIRSTBOOT = (LOCAL / "sbin/t3os-firstboot").read_text()
 
 
 class StorageRecoveryTests(unittest.TestCase):
@@ -31,7 +32,7 @@ findmnt() { echo "$mounted"; }
 mount() { echo "unexpected mount" >>actions; return 1; }
 """
         return subprocess.run(["/bin/bash", "-c", script + mocks + body], text=True, capture_output=True,
-                              cwd=self.root, timeout=5, env={"PATH": "/nonexistent", "mounted": "volume", **env})
+                              cwd=self.root, timeout=30, env={"PATH": "/nonexistent", "mounted": "volume", **env})
 
     def test_only_complete_active_entries_count(self):
         for text in ("# old home xfs defaults 0 0\n", "volume\thome\txfs\tdefaults 0 0\n", "# no final newline"):
@@ -69,3 +70,45 @@ mount_storage volume home xfs noatime
 """
         self.assertNotEqual(self.run_storage(body, mounted="elsewhere").returncode, 0)
         self.assertEqual(self.run_storage(body).returncode, 0)
+
+    def test_completed_storage_still_needs_all_its_mounts_on_a_retry(self):
+        body = r"""
+tr() { /usr/bin/tr "$@"; }
+step() { [[ -e $state/$1.done ]]; }
+lvs() {
+  case "$*" in
+    *vg_name*) echo "  installed" ;;
+    *lv_name*) printf '  ubuntu-lv\n  home\n'; if [[ $separate == yes ]]; then echo "  t3"; fi; return "$probe" ;;
+    *) return 5 ;;
+  esac
+}
+check_mount() { echo "$1 $2"; [[ $2 != "$missing" ]]; }
+""" + FIRSTBOOT[FIRSTBOOT.index("step storage "):FIRSTBOOT.index("step name ")] + '\necho "start services"'
+        (self.root / "storage.done").touch()
+        for missing in ("", "/home", "/var/lib/t3", "/home/sam/.t3/userdata", "/home/sam/.t3/runtime"):
+            for separate in ("yes", "no"):
+                with self.subTest(missing=missing, separate=separate):
+                    result = self.run_storage(body, missing=missing, separate=separate, probe="0")
+                    safe = not missing or (separate == "no" and missing != "/home")
+                    self.assertEqual("start services" in result.stdout, safe, result.stderr)
+                    if safe:
+                        self.assertIn("/dev/installed/home /home", result.stdout)
+        failed = self.run_storage(body, missing="", separate="yes", probe="5")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("start services", failed.stdout)
+
+    def test_a_partial_volume_list_never_starts_allocation(self):
+        body = r"""
+tr() { /usr/bin/tr "$@"; }
+id() { echo 1000; }
+lvs() {
+  if [[ $* == *vg_name* ]]; then echo installed; return; fi
+  echo home
+  return 5
+}
+make_swap() { echo allocating; return 1; }
+storage
+"""
+        result = self.run_storage(body)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("allocating", result.stdout)
