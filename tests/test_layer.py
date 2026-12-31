@@ -290,6 +290,24 @@ class LayerTests(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, good, result.stderr)
                 self.assertEqual("cannot have a colon or a control character" in result.stderr, not good)
 
+    def test_validate_the_wifi_values_that_reach_the_installer(self):
+        opts = {"T3OS_LAYER": str(self.tmp / "id.pub"), "WIFI_SSID": "Home"}
+        result = self.build(**opts, WIFI_PASS="1234567\n")
+        self.assertNotEqual(result.returncode, 0)
+        result = self.build(**opts, WIFI_PASS="p" * 63 + "\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        opts["WIFI_SSID"] = "ä" * 15 + "’"
+        result = self.build(**opts, WIFI_PASS="valid length")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("32 bytes", result.stderr)
+        self.assertIn("ä" * 15 + "'", (self.cache / "stage/t3os/wifi.yaml").read_text())
+
+    def test_keep_placeholder_text_in_a_real_name(self):
+        name = "Office @TIMEZONE@ @PASSWORD_HASH@"
+        result = self.build(T3OS_LAYER=str(self.tmp / "id.pub"), T3OS_NAME=name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'realname: "{name}"', (self.cache / "stage/autoinstall.yaml").read_text())
+
     def test_names_survive_a_computer_without_utf8(self):
         config = self.tmp / "build.env"
         config.write_text('T3OS_NAME="Zoë 🎉"\nWIFI_SSID="Zoë\'s iPhone"\nWIFI_PASS="correct horse"\n', encoding="utf-8")

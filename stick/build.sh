@@ -253,6 +253,7 @@ if [[ -r $tz/zone.tab && -r $tz/tzdata.zi ]]; then
   zone=$known
 fi
 [[ -z ${WIFI_PASS_FILE:-} ]] || WIFI_PASS=$(cat "$WIFI_PASS_FILE")
+WIFI_PASS=$(printf %s "${WIFI_PASS:-}") # match the trailing newlines removed from a file
 # The rule of netplan. With any other password, it refuses all network settings on the PC,
 # also those for Ethernet.
 if [[ -n ${WIFI_SSID:-} && -n ${WIFI_PASS:-} && ! $WIFI_PASS =~ ^[0-9A-Fa-f]{64}$ ]]; then
@@ -350,16 +351,15 @@ cp "$keys/ssh_host_ed25519_key" "$keys/ssh_host_ed25519_key.pub" "$stage/t3os/"
 hash=${T3OS_PASSWORD_HASH:-'$6$t3oslocked$U93gyTsCzTbERqNO60rU5PnMWUpYILx2cUWJBeZ0wnRII1qW6Hu/beGK8UmDz0ox0xBFgf8hijKHsNDRkk5y9/'}
 python3 - "$here/autoinstall.yaml" "$user" "${T3OS_NAME:-$user}" "$zone" "$hash" \
   >"$stage/autoinstall.yaml" <<'PY'
-import json, sys
+import json, re, sys
 path, user, name, zone, hash = sys.argv[1:]
 text = open(path).read()
 # The installer's YAML parser breaks an emoji that is written as two JSON escapes, so
 # escape only what YAML rejects or reads as a space, as for the Wi-Fi names below.
 escapes = {n: f"\\u{n:04x}" for n in (*range(0x7f, 0xa0), 0xfffe, 0xffff)}
 realname = json.dumps(name, ensure_ascii=False).translate(escapes)
-for k, v in {"@USER@": json.dumps(user), "@NAME@": realname, "@TIMEZONE@": zone, "@PASSWORD_HASH@": json.dumps(hash)}.items():
-    text = text.replace(k, v)
-print(text, end="")
+values = {"@USER@": json.dumps(user), "@NAME@": realname, "@TIMEZONE@": zone, "@PASSWORD_HASH@": json.dumps(hash)}
+print(re.sub("|".join(values), lambda match: values[match.group()], text), end="")
 PY
 
 if [[ -n ${WIFI_SSID:-} ]]; then
@@ -372,6 +372,8 @@ names = dict.fromkeys([ssid, ssid.replace("'", "’"), ssid.replace("’", "'")]
 # A name has at most 32 bytes, and ’ takes three. One name that is too long would
 # make the PC refuse all of its Wi-Fi settings.
 names = [name for name in names if len(name.encode()) <= 32] or sys.exit("build: WIFI_SSID is longer than 32 bytes")
+if ssid not in names:
+    print("build: WARNING: WIFI_SSID exceeds 32 bytes. Only the alternate spelling fits.", file=sys.stderr)
 
 # Netplan rejects JSON surrogate pairs. Keep UTF-8 except where YAML rejects a
 # character or reads it as a space. t3os feedback also reads these strings as JSON.
