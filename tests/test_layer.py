@@ -320,6 +320,24 @@ class LayerTests(unittest.TestCase):
                 for file, text in (("autoinstall.yaml", 'realname: "Zoë 🎉"'), ("t3os/wifi.yaml", '"Zoë’s iPhone":')):
                     self.assertIn(text, (self.cache / "stage" / file).read_text(encoding="utf-8"))
 
+    def test_only_keys_from_github_can_log_in(self):
+        (self.tmp / "path/curl").write_text('#!/bin/sh\nprintf "%s" "$PAGE"\nexit "${EXIT:-0}"\n')
+        env = {"T3OS_LAYER": str(self.tmp / "id.pub"), "SSH_KEYS_FILE": ""}
+        page = "<html><body>You are being redirected.\n"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", self.tmp / "sample"], check=True)
+        key = (self.tmp / "sample.pub").read_text().replace(" test\n", "\n")
+        for user, said, keys in (("octocat", key, key), ("octo_cat", page + key.rstrip() + " comment\n", key),
+                                 ("octocat", page, None), ("octocat", "ssh-ed25519 AAAA\n", None), ("login?x=1", key, None)):
+            with self.subTest(user=user, said=said):
+                result = self.build(**env, GITHUB_USER=user, PAGE=said)
+                self.assertEqual(result.returncode == 0, keys is not None, result.stderr)
+                if keys:
+                    self.assertEqual((self.cache / "stage/t3os/authorized_keys").read_text(), keys)
+        self.assertIn("is not a GitHub user name", result.stderr)
+        cut = self.build(**env, GITHUB_USER="octocat", PAGE=key, EXIT="18")
+        self.assertNotEqual(cut.returncode, 0)
+        self.assertIn("could not download all SSH keys", cut.stderr)
+
     def test_says_which_ssh_keys_it_skips(self):
         keys = self.tmp / "keys"
         keys.write_text('# mine\n\nssh-ed25519 AAAA test\nfrom="10.0.0.0/8" ssh-ed25519 BBBB\n')

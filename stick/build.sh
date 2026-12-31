@@ -343,7 +343,11 @@ if [[ -n ${SSH_KEYS_FILE:-} ]]; then
   skipped=$(grep -cvE '^(ssh-|ecdsa-|sk-|[[:space:]]*(#|$))' "$SSH_KEYS_FILE" || true)
   [[ ${skipped:-0} == 0 ]] || echo "build: WARNING: skipped $skipped lines of $SSH_KEYS_FILE. Each line must start with the type of the key, without options such as from=" >&2
 elif [[ -n ${GITHUB_USER:-} ]]; then
-  curl -fsS "https://github.com/$GITHUB_USER.keys" | awk 'NF { print $1, $2 }' >"$stage/t3os/authorized_keys" || true
+  (LC_ALL=C; [[ $GITHUB_USER =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]) || fail "GITHUB_USER is not a GitHub user name"
+  curl -fsSL "https://github.com/$GITHUB_USER.keys" |
+    awk '/^(ssh-|ecdsa-|sk-)/ && NF >= 2 && $2 ~ /^[A-Za-z0-9+\/]+=*$/ { print $1, $2 }' >"$stage/t3os/authorized_keys" ||
+    fail "could not download all SSH keys from GitHub"
+  ssh-keygen -lf "$stage/t3os/authorized_keys" >/dev/null 2>&1 || fail "no usable SSH public keys for $GITHUB_USER"
 else
   fail "set GITHUB_USER or SSH_KEYS_FILE, or no one can log in"
 fi
