@@ -441,12 +441,29 @@ def failed_checks() -> List[str]:
 
 def read_drafts() -> List[dict]:
     drafts = []
-    for path in sorted(DRAFTS.glob("*.json"), key=lambda p: p.stat().st_mtime):
+    for path in DRAFTS.glob("*.json"):
         try:
-            drafts.append({**json.loads(path.read_text()), "id": path.stem})
+            with path.open(encoding="utf-8") as file:
+                draft = json.load(file)
+                stamp = os.fstat(file.fileno()).st_mtime
+            if not isinstance(draft, dict) or not isinstance(draft.get("report"), dict):
+                continue
+            report = draft["report"]
+            fields = (*LIMITS, "kind", "area", "hardware", "kernel", "version", "installedVersion")
+            if not all(isinstance(report.get(key), str) for key in fields):
+                continue
+            if not all(key in report for key in ("modified", "installedModified", "updates", "commit", "installedCommit")):
+                continue
+            if not all(report[key] is None or isinstance(report[key], str) for key in ("commit", "installedCommit")):
+                continue
+            if not isinstance(report.get("failedChecks"), list) or not all(isinstance(k, str) for k in report["failedChecks"]):
+                continue
+            if "sent" in draft and not seconds(draft["sent"]) or not isinstance(draft.get("event", {}), dict):
+                continue
+            drafts.append((stamp, {**draft, "id": path.stem}))
         except (OSError, ValueError):
             pass
-    return drafts
+    return [draft for _, draft in sorted(drafts, key=lambda pair: pair[0])]
 
 
 def save(draft: dict) -> None:

@@ -302,6 +302,30 @@ class ReleaseTests(CommandTests):
 
 
 class FeedbackTests(CommandTests):
+    def test_removed_and_invalid_drafts_do_not_hide_the_other_reports(self):
+        _, _, [name] = self.draft()
+        gone = t3os.DRAFTS / "gone.json"
+        gone.write_text("{}")
+        for i, bad in enumerate(([], None, {}, {"report": []}, {"report": {"failedChecks": 8}})):
+            (t3os.DRAFTS / f"bad{i}.json").write_text(json.dumps(bad))
+        glob = Path.glob
+
+        def while_listing(folder, pattern):
+            paths = list(glob(folder, pattern))
+            if gone in paths:
+                gone.unlink()
+            return paths
+
+        with mock.patch.object(Path, "glob", while_listing):
+            code, out = self.run_command("info")
+        self.assertEqual(code, 0, out)
+        self.assertIn("from your user: 1.", out)
+        code, out = self.run_command("feedback", "list")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"(draft {name})", out)
+        self.assertNotIn("bad0", out)
+        self.assertEqual(self.server.posted, [])
+
     def draft(self, actual="the screen stays black", **more):
         args = {"area": "screens", "expected": "a screen", "actual": actual, **more}
         code, out = self.run_command("feedback", "bug", *(a for k, v in args.items() for a in (f"--{k}", v)))
