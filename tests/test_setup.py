@@ -25,6 +25,7 @@ dirname() { echo .; }
 date() { :; }
 mkdir() { :; }
 python3() { "$python" "$@"; }
+cat() { /bin/cat "$@"; }
 uname() { echo "$system"; }
 grep() { /usr/bin/grep "$@"; }
 sed() { /usr/bin/sed "$@"; }
@@ -43,7 +44,6 @@ diskutil() {
       eject) [[ $scenario != eject ]] ;;
     esac
 }
-stat() { echo 10; }
 tee() { read -r line; echo "$line" >"$1"; }
 lsblk() {
     case "$2" in
@@ -68,11 +68,15 @@ lsblk() {
 }
 sudo() {
     echo "$1"
+    if [[ $scenario == replaced && ( $1 == -v || $1 == -n ) ]]; then
+        /bin/mv replacement image
+    fi
     if [[ $1 == umount ]]; then
         [[ $scenario != busy ]] || return 1
         if [[ $scenario != remounted ]]; then mounted=; fi
     elif [[ $1 == bash || $1 == python3 ]]; then
         case "$scenario" in
+          replaced) /bin/cat ;;
           INT|HUP|TERM)
             printf '4 bytes\r'
             until [[ $(<.cache/flash.status) == writing* ]]; do :; done
@@ -88,7 +92,8 @@ PATH=/nonexistent
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, ".cache").mkdir()
             Path(tmp, "test").touch()
-            Path(tmp, ".cache/t3os-0.0.1-alpha-67b8cca.iso" if built else "image").write_bytes(b"iso")
+            Path(tmp, ".cache/t3os-0.0.1-alpha-67b8cca.iso" if built else "image").write_bytes(b"first iso\n")
+            Path(tmp, "replacement").write_bytes(b"other image\n")
             if scenario == "two":
                 Path(tmp, ".cache/t3os-second.iso").write_bytes(b"second")
             args = [expected] if expected else []
@@ -185,18 +190,35 @@ PATH=/nonexistent
             with self.subTest(system=system):
                 self.assertEqual(self.flash("eject", system=system).returncode, 0)
 
-    def test_the_check_drops_the_copy_in_memory_first(self):
+    def test_the_confirmed_image_stays_open_even_when_another_build_replaces_it(self):
+        for system in ("Linux", "Darwin"):
+            result = self.flash("replaced", system=system)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("first iso", result.stdout)
+            self.assertNotIn("other image", result.stdout)
+
+    def test_verify_reads_the_whole_drive_after_flushing_it(self):
         code = (STICK / "flash.sh").read_text().split("<<'PYTHON'", 1)[1].split("\n", 1)[1].split("\nPYTHON\n", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
-            for tool in ("dd", "blockdev", "cmp"):
-                Path(tmp, tool).write_text(f'#!/bin/sh\necho "{tool} $*" >>{tmp}/log\n')
+            image, drive = Path(tmp, "image"), Path(tmp, "drive")
+            image.write_bytes(b"a" * 8192)
+            damage_last = 'if [ "$damage" = yes ]; then printf X | /bin/dd of=drive bs=1 seek=8191 conv=notrunc; fi'
+            for tool, body in (("dd", "cat"), ("blockdev", damage_last)):
+                script = f'#!/bin/sh\necho "{tool} $*" >>log\n' + body
+                Path(tmp, tool).write_text(script)
                 Path(tmp, tool).chmod(0o755)
-            Path(tmp, "drive").touch()
-            result = subprocess.run([sys.executable, "-c", code, "iso", f"{tmp}/drive", "1"],
-                                    env={"PATH": f"{tmp}:/usr/bin:/bin"}, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            for damage, size in (("no", 8192), ("yes", 8192), ("no", 4096)):
+                drive.write_bytes(b"untouched")
+                with image.open("rb") as source:
+                    result = subprocess.run([sys.executable, "-c", code, str(drive), str(drive),
+                                             str(size), str(image.stat().st_mtime_ns)],
+                                            cwd=tmp, stdin=source, env={"PATH": f"{tmp}:/usr/bin:/bin", "damage": damage},
+                                            capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, damage == "no" and size == 8192, result.stderr)
+                if size != 8192:
+                    self.assertEqual(drive.read_bytes(), b"untouched")
             log = Path(tmp, "log").read_text()
-        self.assertRegex(log, r"(?s)^dd .*blockdev --flushbufs \S+/drive\n.*cmp ")
+        self.assertRegex(log, r"^dd .*\nblockdev --flushbufs \S+/drive\ndd ")
 
     def test_finds_the_iso_that_build_made(self):
         result = self.flash("ok", built=True)

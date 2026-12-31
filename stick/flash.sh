@@ -34,7 +34,12 @@ trap 'fail "stopped before it finished"' INT TERM HUP
 isos=("$here"/.cache/t3os-*.iso)
 [[ -n ${ISO:-} || ${#isos[@]} == 1 ]] || fail "more than one ISO in .cache. Set ISO to the one to write"
 iso=${ISO:-${isos[0]}}
-[[ -s $iso ]] || fail "no ISO at $iso; run stick/build.sh first"
+[[ -f $iso && -s $iso ]] || fail "no ISO at $iso; run stick/build.sh first"
+# A build can replace the ISO while the user reads the question.
+exec 3<"$iso"
+image=$(python3 -I -c 'import os; s = os.fstat(0); print(s.st_size, s.st_mtime_ns)' <&3)
+read -r size modified <<<"$image"
+((size > 0)) || fail "empty ISO at $iso"
 # Disk names move when a drive is plugged in again, so compare what the disk is.
 expected=${2:-}
 confirm() { # <model and size>
@@ -97,22 +102,14 @@ if [[ $(uname -s) == Darwin ]]; then
   grep -Eq 'Protocol: +USB' <<<"$info" || fail "$disk is not USB"
   before=$(mac_identity <<<"$info")
   diskutil list "$disk"
-  size=$(stat -f %z "$iso")
   fits "$(sed -nE 's/^ *Disk Size:.*\(([0-9]+) Bytes\).*/\1/p' <<<"$info")"
   confirm "$(sed -nE 's/^ *(Device \/ Media Name|Disk Size): *([^(]*).*/\2/p' <<<"$info" | tr '\n' ' ')"
   sudo -v
   diskutil unmountDisk "/dev/$disk"
   after=$(diskutil info "$disk" | mac_identity) || fail "cannot check $disk again"
   [[ $after == "$before" ]] || fail "$disk changed before writing started; nothing was written"
-  # One sudo for write and check: a slow stick outlasts sudo's 5-minute cache.
-  # cmp shows no progress, so a second dd feeds it.
-  sudo bash -c 'set -eo pipefail
-    export LC_ALL=C # `progress` reads English
-    dd if="$1" of="/dev/r$2" bs=4m status=progress
-    sync
-    echo "t3os: checking"
-    dd if="$1" bs=4m status=progress | cmp -n "$3" - "/dev/$2"' bash "$iso" "$disk" "$size" 2>&1 | progress "$size" || fail "$broken"
-  diskutil eject "/dev/$disk" || true # the drive is already written and checked
+  dev=/dev/$disk
+  output=/dev/r$disk
 else
   (LC_ALL=C; [[ $disk =~ ^[a-z]+$ ]]) && [[ -b /dev/$disk ]] || fail "give a whole disk like sdb"
   dev=/dev/$disk
@@ -120,7 +117,6 @@ else
   read -r tran kind _ <<<"$before"
   [[ $tran == usb && $kind == disk ]] || fail "$dev is not a USB disk"
   lsblk -o NAME,SIZE,LABEL,MOUNTPOINTS "$dev"
-  size=$(stat -c %s "$iso")
   capacity=$(lsblk -bdno SIZE "$dev") || fail "cannot read the size of $dev"
   fits "$capacity"
   model=$(lsblk -dno MODEL,SIZE "$dev") || fail "cannot identify $dev"
@@ -153,26 +149,51 @@ else
   done <<<"$check"
   after=$(linux_identity) || fail "cannot check $dev again"
   [[ $after == "$before" ]] || fail "$dev changed before writing started; nothing was written"
-  # Hold the disk exclusively while writing. This also catches mounts in
-  # other namespaces and keeps verification in the same sudo session.
-  sudo python3 -I - "$iso" "$dev" "$size" <<'PYTHON' 2>&1 | progress "$size" || fail "$broken"
+  output=$dev
+fi
+
+# One sudo for both passes. A slow drive outlasts the password cache.
+writer=$(cat <<'PYTHON'
 import os, subprocess, sys
-iso, dev, size = sys.argv[1:]
-fd = os.open(dev, os.O_WRONLY | os.O_EXCL)
-os.environ["LC_ALL"] = "C"  # `progress` reads English
-write = ["dd", f"if={iso}", "bs=4M", "status=progress", "oflag=direct", "conv=fsync"]
-if subprocess.run(write, stdout=fd).returncode:
-    sys.exit(1)
-# The dd of Ubuntu 26.04 can ignore oflag=direct and leave a copy in memory. Drop that copy,
-# or cmp reads it and not the drive.
-subprocess.run(["blockdev", "--flushbufs", dev], check=True)
+dev, output, size, modified = sys.argv[1:]
+linux = dev == output
+os.environ["LC_ALL"] = "C"  # progress reads English
+
+def check_image():
+    image = os.fstat(0)
+    if (image.st_size, image.st_mtime_ns) != (int(size), int(modified)):
+        sys.exit("The ISO changed. Build it again.")
+
+check_image()
+os.lseek(0, 0, os.SEEK_SET)
+# O_EXCL refuses a disk mounted even in another namespace on Linux.
+fd = os.open(output, os.O_WRONLY | (os.O_EXCL if linux else 0))
+dd = ["dd" if linux else "/bin/dd", "bs=4M" if linux else "bs=4m", "status=progress"]
+subprocess.run(dd + (["oflag=direct", "conv=fsync"] if linux else []), stdout=fd, check=True)
+if os.lseek(0, 0, os.SEEK_CUR) != int(size):
+    sys.exit("The write did not read the entire ISO")
+check_image()
+if linux:
+    # Ubuntu 26.04 can ignore oflag=direct. Drop the cached copy before comparing.
+    subprocess.run(["blockdev", "--flushbufs", dev], check=True)
+else:
+    os.close(fd)
+    os.sync()
 print("t3os: checking", flush=True)
+os.lseek(0, 0, os.SEEK_SET)
 # cmp shows no progress, so a second dd feeds it.
-feed = subprocess.Popen(["dd", f"if={iso}", "bs=4M", "status=progress"], stdout=subprocess.PIPE)
+feed = subprocess.Popen(dd, stdout=subprocess.PIPE)
 same = subprocess.run(["cmp", "-n", size, "-", dev], stdin=feed.stdout).returncode == 0
 feed.stdout.close()
-sys.exit(0 if feed.wait() == 0 and same else 1)
+if feed.wait() or not same:
+    sys.exit(1)
+check_image()
 PYTHON
+)
+sudo python3 -I -c "$writer" "$dev" "$output" "$size" "$modified" <&3 2>&1 | progress "$size" || fail "$broken"
+if [[ $output != "$dev" ]]; then
+  diskutil eject "$dev" || true
+else
   sudo eject "/dev/$disk" 2>/dev/null || true
 fi
 echo "wrote and verified $iso on $disk" | tee "$status"
