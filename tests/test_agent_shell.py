@@ -53,9 +53,15 @@ class AgentShellTests(unittest.TestCase):
                 mapping.write_text(":101\n")
                 self.assertEqual(display(**env), ":101")
                 self.assertEqual(display(DISPLAY=":380", **env), ":380")
+                inherited = dict(env, T3OS_SCREEN="session :102")
+                self.assertEqual(display(DISPLAY=":102", **inherited), ":101")
+                self.assertEqual(display(DISPLAY=":99", **inherited), ":99")
+                self.assertEqual(display(DISPLAY="", **inherited), "")
                 mapping.write_text(":102\n")  # no X socket
                 self.assertEqual(display(**env), "unset")
+                self.assertEqual(display(DISPLAY=":102", **inherited), "unset")
                 mapping.unlink()
+                self.assertEqual(display(DISPLAY=":102", **inherited), "unset")
             self.assertEqual(display(BASH_ENV=str(hook)), ":99")
 
             # One agent starts the other. Each one gets its own screen, or none before it has one.

@@ -17,17 +17,16 @@ if [[ $_t3os_key =~ ^[a-zA-Z0-9-]{1,64}$ ]]; then
     if [[ ${T3OS_SCREEN:-} != "$_t3os_key $T3OS_DISPLAY" ]]; then
       export DISPLAY="$T3OS_DISPLAY" T3OS_SCREEN="$_t3os_key $T3OS_DISPLAY"
     fi
-  elif [[ ${DISPLAY:-} == :99 ]]; then
+  elif [[ ${DISPLAY:-} == :99 && ${T3OS_SCREEN:-} != "$_t3os_key "* ]]; then
     unset DISPLAY
-  elif [[ -n ${T3OS_SCREEN:-} && ${DISPLAY:-} == "${T3OS_SCREEN#* }" &&
-    ${T3OS_SCREEN% *} != "$_t3os_key" ]]; then
-    unset DISPLAY # inherited from the outer agent, not set explicitly
+  elif [[ -n ${T3OS_SCREEN:-} && ${DISPLAY:-} == "${T3OS_SCREEN#* }" ]]; then
+    unset DISPLAY T3OS_SCREEN # inherited, and the session can have a new screen by now
   fi
   # Every account can write to /tmp. Trust a screen only in this user's own folder.
-  if [[ -z ${DISPLAY:-} && -z ${T3OS_DISPLAY:-} && -O /tmp/t3os-spaces && ! -L /tmp/t3os-spaces &&
+  if [[ -z ${DISPLAY:-} && -z ${T3OS_DISPLAY:-} && ${T3OS_SCREEN:-} != "$_t3os_key "* &&
+    -O /tmp/t3os-spaces && ! -L /tmp/t3os-spaces &&
     -r /tmp/t3os-spaces/by-key/$_t3os_key ]] &&
     read -r _t3os_display <"/tmp/t3os-spaces/by-key/$_t3os_key" &&
-    [[ ${T3OS_SCREEN:-} != "$_t3os_key $_t3os_display" ]] && # removed on purpose, such as env -u DISPLAY
     [[ $_t3os_display =~ ^:1[0-9][0-9]$ && -S /tmp/.X11-unix/X${_t3os_display#:} ]]; then
     export DISPLAY="$_t3os_display" T3OS_SCREEN="$_t3os_key $_t3os_display"
   fi
