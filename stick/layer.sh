@@ -22,33 +22,37 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cache=$here/.cache
-work=$cache/layer
 layer=$cache/t3os-packages.squashfs
 manifest=$cache/t3os-packages.txt
 max_size=2147483648 # GitHub takes files of less than 2 GiB in a release
 fail() { echo "layer: $*" >&2; exit 1; }
 
+if [[ ${1:-} == --prepare ]]; then
+  # Stay outside the private mounts for cleanup. The sudo ticket can expire during the build.
+  exec 8>>"$cache/build.lock"
+  flock -n 8 || fail "another build is using $cache"
+  work=$(mktemp -d "$cache/layer.XXXXXXXX")
+  trap 'rm -rf --one-file-system "$work"' EXIT
+  rm -f "$layer" "$manifest"
+  unshare --mount --propagation private --pid --ipc --uts --fork --kill-child "$0" --as-root "$2" "$3" "$work"
+  exit
+fi
+
 if [[ ${1:-} != --as-root ]]; then
   [[ $(uname -s) == Linux ]] || fail "this needs Linux. build.sh works without it"
-  for tool in mksquashfs unshare sudo; do
+  for tool in mksquashfs unshare flock sudo; do
     command -v "$tool" >/dev/null || fail "install $tool first: sudo apt install squashfs-tools util-linux"
   done
   T3OS_LAYER=none "$here/build.sh" fetch
   iso=$(realpath "${BASE_ISO:-$cache/ubuntu-26.04-live-server-amd64.iso}")
-  rm -f "$layer" "$manifest"
-  # The second half runs as root in its own namespaces. Its mounts exist only there and
-  # end with it, so this `rm` can never delete files through a mount.
-  sudo rm -rf --one-file-system "$work"
-  trap 'sudo rm -rf --one-file-system "$work"' EXIT
-  sudo unshare --mount --propagation private --pid --ipc --uts --fork --kill-child "$0" --as-root "$iso" "$(id -u):$(id -g)"
+  sudo "$0" --prepare "$iso" "$(id -u):$(id -g)"
   echo "layer: $layer is ready: $(stat -c %s "$layer") bytes, $(wc -l <"$manifest") packages"
   exit
 fi
 
-iso=$2 owner=$3
+iso=$2 owner=$3 work=$4
 trap 'exit 1' INT TERM HUP # the first process of a PID namespace ignores them otherwise
 umask 022
-mkdir -p "$work"
 cd "$work"
 mkdir iso lower1 lower2 base upper tmp root check check-tmp
 # Not a mount: the kernel of some CI runners cannot read an ISO.

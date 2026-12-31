@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -464,6 +465,26 @@ cat "$data/build-id" "$data/settings" >"$out"
             self.assertRegex(layer, rf"\$\{{?{name}\b")
             if name != "browser_packages":  # the browsers ask for these themselves
                 self.assertRegex(box, rf"\$\{{?{name}\b")
+
+    @unittest.skipUnless(sys.platform == "linux", "layer.sh needs Linux")
+    def test_a_stopped_layer_build_leaves_nothing_when_sudo_forgot_the_password(self):
+        # xorriso fails here, so the second half of layer.sh stops before its first mount.
+        for name, text in {
+            "uname": "echo Linux", "mksquashfs": "exit 1", "mount": "exit 1", "umount": "exit 1", "xorriso": 'pwd >"$HOME/stopped"; exit 1',
+            "unshare": 'touch "$HOME/late"\nwhile [ "$1" != "$LAYER" ]; do shift; done\nexec "$@"',
+            "sudo": '[ ! -e "$HOME/late" ] || { echo "sudo: a password is required" >&2; exit 1; }\nexec "$@"',
+        }.items():
+            (self.tmp / "path" / name).write_text(f"#!/bin/sh\n{text}\n")
+            (self.tmp / "path" / name).chmod(0o755)
+        script = self.stick / "layer.sh"
+        result = subprocess.run([script], capture_output=True, text=True, env={
+            "PATH": f"{self.tmp}/path:{os.environ['PATH']}", "HOME": str(self.tmp), "LAYER": str(script),
+            "BASE_ISO": str(self.cache / "ubuntu-26.04-live-server-amd64.iso")})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.tmp / "late").exists(), result.stderr)
+        stopped = Path((self.tmp / "stopped").read_text().strip())
+        self.assertEqual(stopped.parent, self.cache)
+        self.assertFalse(stopped.exists(), result.stderr)
 
     def test_partial_package_queries_do_not_produce_a_manifest(self):
         layer = (STICK / "layer.sh").read_text()
