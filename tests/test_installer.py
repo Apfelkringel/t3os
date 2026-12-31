@@ -282,7 +282,8 @@ class StageTests(unittest.TestCase):
             bin_dir.mkdir()
             (bin_dir / "curl").write_text("#!/bin/sh\nexit 1\n")
             (bin_dir / "curl").chmod(0o755)
-            env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp), "BASE_ISO": "unused",
+            (tmp / "base.iso").write_bytes(b"ubuntu")
+            env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp), "BASE_ISO": str(tmp / "base.iso"),
                    "T3OS_USER": "tester", "T3OS_HOME": str(tmp / "keys"), "SSH_KEYS_FILE": str(tmp / "id.pub")}
             subprocess.run(["bash", "-c", 'umask 077; chmod -R go= "$1/root"; exec "$1/build.sh"', "stage", stick],
                            env=env, capture_output=True)

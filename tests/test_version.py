@@ -42,7 +42,8 @@ class StampTests(unittest.TestCase):
             (self.tmp / "bin" / name).chmod(0o755)
         (self.tmp / "index.gz").write_bytes(gzip.compress(INDEX.encode()))
         (self.tmp / "id.pub").write_text("ssh-ed25519 AAAA test\n")
-        self.env = {"PATH": f"{self.tmp}/bin:{os.environ['PATH']}", "HOME": os.environ["HOME"], "BASE_ISO": "unused",
+        (self.tmp / "base.iso").write_bytes(b"ubuntu")
+        self.env = {"PATH": f"{self.tmp}/bin:{os.environ['PATH']}", "HOME": os.environ["HOME"], "BASE_ISO": str(self.tmp / "base.iso"),
                     "INDEX": str(self.tmp / "index.gz"), "T3OS_USER": "tester", "T3OS_TIMEZONE": "UTC",
                     "T3OS_HOME": str(self.tmp / "keys"), "SSH_KEYS_FILE": str(self.tmp / "id.pub"),
                     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}

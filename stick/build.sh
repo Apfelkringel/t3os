@@ -111,7 +111,10 @@ download() {
 # The Ubuntu ISO, resumable, checked against the hash above, from Ubuntu's signed
 # SHA256SUMS. Ubuntu moves each point release to old-releases after the next ones.
 fetch_iso() {
-  [[ -n ${BASE_ISO:-} ]] && return
+  if [[ -n ${BASE_ISO:-} ]]; then
+    [[ -f $base && -s $base && -r $base ]] || fail "BASE_ISO: no readable, nonempty image at $base"
+    return
+  fi
   # Name every missing tool now, not after a 3 GB download.
   local tool missing=
   for tool in curl python3 ssh-keygen xorriso; do
@@ -438,7 +441,8 @@ fi
 rm -f "$out" "$out.part"
 umask 077
 # It gets its name when it is complete, so flash.sh never writes half an ISO.
-xorriso -indev "$base" -outdev "$out.part" \
+# xorriso treats a missing input as a new, empty ISO.
+xorriso -indev "$base" -abort_on WARNING -ls /casper/install-sources.yaml -- -abort_on FAILURE -outdev "$out.part" \
   "${maps[@]}" \
   -boot_image any replay || { rm -f "$out.part"; fail "could not write the ISO. See the error above"; }
 mv "$out.part" "$out"

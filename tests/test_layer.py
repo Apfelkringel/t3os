@@ -206,6 +206,17 @@ class LayerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not have the layers", result.stderr)
 
+    def test_require_the_base_image_for_fetch_and_for_build(self):
+        image = self.tmp / "custom.iso"
+        image.touch()
+        for args in (("fetch",), ()):
+            for base in (image, self.tmp, self.tmp / "missing.iso"):
+                with self.subTest(args=args, base=base):
+                    result = self.build(*args, BASE_ISO=str(base), T3OS_LAYER=str(self.tmp / "id.pub"))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("BASE_ISO", result.stderr)
+        self.assertFalse((self.tmp / "xorriso").exists())
+
     def test_wifi_password_uses_yaml_compatible_unicode(self):
         password = self.tmp / "password"
         # Netplan rejects surrogate pairs and folds a literal U+0085 into a space.
