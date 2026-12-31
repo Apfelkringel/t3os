@@ -144,6 +144,67 @@ class DesktopMcpTests(unittest.TestCase):
         with mock.patch.object(server, "run", side_effect=new_screen):
             self.assertEqual(server.click(20, 30), "ok\nYour old screen is gone.")
 
+    def test_a_replacement_screen_never_gets_the_rest_of_an_action(self):
+        for action in ("click", "open_url", "key"):
+            server = load_server()
+            server.SHARED_DISPLAY = None
+            server.space.update(n=1, display=":101", conn=mock.Mock(), io=mock.Mock())
+
+            def daemon(msg):
+                if msg["op"] == "run":
+                    self.fail("program started on the replacement screen")
+                return {"n": 1, "display": ":101", "conn": mock.Mock()}
+
+            with self.subTest(action=action), mock.patch.object(server, "daemon", daemon), \
+                    mock.patch.object(server, "owned", return_value=True), \
+                    mock.patch.object(server, "answers", side_effect=[True, False]), \
+                    mock.patch.object(server, "open", mock.mock_open(read_data="agent\n"), create=True), \
+                    mock.patch.object(subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, b"keycode 71 = F5\n", b"")
+                with self.assertRaisesRegex(RuntimeError, "screen was replaced"):
+                    if action == "click":
+                        server.click(20, 30)
+                    elif action == "key":
+                        server.key("F5")
+                    else:
+                        server.open_url("https://example.org")
+                self.assertEqual(run.call_count, 0 if action == "open_url" else 1)
+
+    def test_a_stop_during_key_lookup_or_before_launch_prevents_input(self):
+        server = load_server()
+        server.SHARED_DISPLAY = ":99"
+        server.calling.id = 7
+
+        def lookup(argv, **kwargs):
+            server.cancelled.add(7)
+            return subprocess.CompletedProcess(argv, 0, b"keycode 71 = F5\n", b"")
+
+        with mock.patch.object(subprocess, "run", side_effect=lookup) as run:
+            with self.assertRaisesRegex(RuntimeError, "Stopped"):
+                server.key("F5 Return")
+            run.assert_called_once()
+        for action, args in (("launch", {"command": "xterm"}), ("open_url", {"url": "about:blank"})):
+            server.cancelled.add(7)
+            with self.subTest(action=action), mock.patch.object(subprocess, "Popen") as start, \
+                    mock.patch.object(server, "send") as send:
+                server.call(7, {"name": action, "arguments": args})
+                self.assertTrue(send.call_args.args[0]["result"]["isError"])
+                start.assert_not_called()
+
+    def test_a_focus_change_stops_text_before_return(self):
+        server = load_server()
+        server.SHARED_DISPLAY = ":99"
+        typed = []
+
+        def run(argv, **kwargs):
+            if argv[1] == "type":
+                typed.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, b"21\n" if typed else b"14\n", b"")
+
+        with mock.patch.object(subprocess, "run", side_effect=run), self.assertRaisesRegex(RuntimeError, "focus"):
+            server.type_text("one\ntwo")
+        self.assertEqual(typed, ["one"])
+
     def test_text_outside_ascii_gets_its_own_keys_before_it_is_typed(self):
         server = load_server()
         server.SHARED_DISPLAY = None
@@ -219,6 +280,30 @@ class DesktopMcpTests(unittest.TestCase):
                 self.assertEqual((a.result(), b.result()), ("ok", "ok"))
                 self.assertEqual(sent, order)
 
+    def test_launch_waits_for_the_last_part_of_a_text(self):
+        server = load_server()
+        server.SHARED_DISPLAY = ":99"
+        first, resume, order = threading.Event(), threading.Event(), []
+
+        def type_part(*args, **kwargs):
+            first.set()
+            self.assertTrue(resume.wait(5))
+            order.append(args[-1])
+
+        with mock.patch.object(server, "run", type_part), ThreadPoolExecutor(2) as pool, \
+                mock.patch.object(server, "spawn", side_effect=lambda argv: order.append(argv[-1])):
+            text = pool.submit(server.type_text, "a" * 100 + "b")
+            self.assertTrue(first.wait(5))
+            try:
+                start = pool.submit(server.launch, "xterm")
+                with self.assertRaises(TimeoutError):
+                    start.result(0.2)
+            finally:
+                resume.set()
+            self.assertEqual(text.result(), "ok")
+            self.assertEqual(start.result(), "started")
+        self.assertEqual(order, ["a" * 100, "b", "xterm"])
+
     def test_a_stopped_agent_does_not_type_on(self):
         text = "Every letter, in order. " * 20
         for stop in (False, True):
@@ -291,6 +376,8 @@ class DesktopMcpTests(unittest.TestCase):
                     return {"n": 1, "display": ":101", "port": 5911}
 
                 def run(args, **options):
+                    if args[:2] == ("xdotool", "getwindowfocus"):
+                        return subprocess.CompletedProcess(args, 0, b"42\n", b"")
                     sent.append((len(ends), args[0]))
                     if args[:2] == ("xdotool", "type"):
                         ends[0].close()  # the screen dies after the first part
@@ -335,7 +422,7 @@ class DesktopMcpTests(unittest.TestCase):
         server.SHARED_DISPLAY = ":101"
         with mock.patch.dict(os.environ, {"LC_ALL": "de_DE.UTF-8", "LANG": "de_DE.UTF-8"}), \
                 mock.patch.object(subprocess, "run") as run:
-            run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+            run.return_value = subprocess.CompletedProcess([], 0, b"42\n", b"")
             server.type_text("café")
         self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C.UTF-8")
 

@@ -20,6 +20,7 @@ desktop.sh registers it for each agent:
 """
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -51,11 +52,11 @@ SHARED = """Your desktop tools use the shared screen DISPLAY={d}. Other sessions
 people can use it too."""
 
 space: dict = {}  # n, display, port once this session has a screen
-lock = threading.Lock()  # tools can run in parallel; they share one space
+lock = threading.RLock()  # current() and spawn() use the screen they checked with display()
 input_lock = threading.Lock()  # a click during typing can send half the text to another field
 notices: list[str] = []  # told to the agent once, in the next tool result
 session = {"key": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}  # Codex: set from each call
-calling = threading.local()  # .id: the tool call that this thread runs. .typing: see type_text
+calling = threading.local()
 cancelled: set = set()  # ids of tool calls that the person stopped, for example with Escape
 
 
@@ -160,6 +161,9 @@ def display() -> str:
             # connection deletes what is left of it; make a new one.
             drop()
             session["lost_screen"] = True
+        pinned = getattr(calling, "screen", None)
+        if pinned is not None and pinned is not space.get("conn"):
+            raise RuntimeError("The screen was replaced during the action. Check the new screen before continuing.")
         if "display" not in space:
             with open(f"/proc/{os.getppid()}/comm") as f:
                 agent = f.read().strip()
@@ -170,17 +174,15 @@ def display() -> str:
                                f"DISPLAY={space['display']}. Start your apps again on "
                                f"DISPLAY={space['display']}. Chrome now saves downloads in "
                                f"~/Downloads/screen-{space['n']}/.")
-        if hasattr(calling, "typing"):
-            if calling.typing not in (None, space["conn"]):
-                raise RuntimeError("The screen was replaced while typing. The rest of the text was not typed.")
-            calling.typing = space["conn"]
+        if hasattr(calling, "screen"):
+            calling.screen = space.get("conn")
         return space["display"]
 
 
 def current() -> dict:
     """A copy of this session's screen state, creating the screen if needed."""
-    display()
     with lock:
+        display()
         return dict(space)
 
 
@@ -194,8 +196,16 @@ def told(text: str = "ok") -> str:
 
 def run(*args: str, timeout: float = 30) -> bytes:
     """Runs a command on this session's screen and returns its stdout."""
+    if args[:2] == ("xdotool", "type"):
+        focus = run("xdotool", "getwindowfocus", "-f", timeout=5).strip()
+        if not focus or calling.focus not in (None, focus):
+            raise RuntimeError("The window lost focus. The rest of the text was not typed.")
+        calling.focus = focus
+    d = display()
+    if args[0] == "xdotool":
+        check_stop("No further input was sent.")
     # xdotool reads text with the C library locale, which falls back to ASCII if SSH sent one this PC does not have.
-    out = subprocess.run(args, env={**os.environ, "DISPLAY": display(), "LC_ALL": "C.UTF-8"},
+    out = subprocess.run(args, env={**os.environ, "DISPLAY": d, "LC_ALL": "C.UTF-8"},
                          capture_output=True, timeout=timeout)
     if out.returncode != 0:
         raise RuntimeError(out.stderr.decode(errors="replace").strip() or f"{args[0]} failed")
@@ -211,14 +221,17 @@ def spawn(args: list[str]) -> str:
     in the session's working directory. In a space the daemon starts it inside
     the space's slice as a systemd unit; returns the unit name, or "" when the
     screen is shared."""
+    cwd = folder()
     if SHARED_DISPLAY:
-        subprocess.Popen(args, env={**os.environ, "DISPLAY": SHARED_DISPLAY}, cwd=folder(), start_new_session=True,
+        check_stop("No program was started.")
+        subprocess.Popen(args, env={**os.environ, "DISPLAY": SHARED_DISPLAY}, cwd=cwd, start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return ""
-    display()
     with lock:
+        display()
         unit = f"t3os-space-{space['n']}-{os.urandom(4).hex()}.service"
-        daemon({"op": "run", "argv": args, "cwd": folder(), "unit": unit})
+        check_stop("No program was started.")
+        daemon({"op": "run", "argv": args, "cwd": cwd, "unit": unit})
     return unit
 
 
@@ -367,9 +380,20 @@ def check_stop(done: str) -> None:
         raise RuntimeError(f"Stopped. {done}")
 
 
-def mouse(x: int, y: int, *args: str, wait_for: str = "") -> str:
+@contextlib.contextmanager
+def action(stopped: str):
+    """Keep the same screen connection from the first input to the last."""
     with input_lock:
-        check_stop("The mouse did nothing.")
+        check_stop(stopped)
+        calling.screen = calling.focus = None
+        try:
+            yield
+        finally:
+            del calling.screen, calling.focus
+
+
+def mouse(x: int, y: int, *args: str, wait_for: str = "") -> str:
+    with action("The mouse did nothing."):
         run("xdotool", "mousemove", str(x), str(y), *args)
         if wait_for:
             # Openbox can hold a button event back while the app already gets keys.
@@ -464,19 +488,12 @@ def type_text(text: str) -> str:
     so it can send a form."""
     # xdotool types "\n" as Linefeed, which GTK ignores, and "\r" as Return.
     text = text.replace("\r\n", "\n").replace("\n", "\r")
-    with input_lock:
-        check_stop("No text was typed.")
-        # The text goes to xdotool in parts. When the screen dies, display() makes a new one,
-        # and the rest must not go there. So this has the connection of the first part.
-        calling.typing = None
-        try:
-            # Only a private screen has one owner of its spare keys.
-            if text.isascii() or SHARED_DISPLAY:
-                type_keys(text)
-            else:
-                type_with_spare_keys(text)
-        finally:
-            del calling.typing
+    with action("No text was typed."):
+        # Only a private screen has one owner of its spare keys.
+        if text.isascii() or SHARED_DISPLAY:
+            type_keys(text)
+        else:
+            type_with_spare_keys(text)
     return told()
 
 
@@ -502,8 +519,7 @@ def key(keys: str) -> str:
     For keys in order, use "ctrl+a BackSpace"."""
     # xdotool knows ASCII punctuation only by name: it drops the last "+" of "ctrl++" and refuses "ctrl+-" and "ctrl+/".
     keys = re.sub(r"(?<![^\s+])(?![a-zA-Z0-9])[!-~](?!\S)", lambda sign: f"U{ord(sign[0]):04X}", keys)
-    with input_lock:
-        check_stop("No key was pressed.")
+    with action("No key was pressed."):
         run("xdotool", "key", "--", *without_alt(keys).split())
     return told()
 
@@ -527,9 +543,10 @@ def windows() -> str:
 def open_url(url: str) -> str:
     """Open a URL in a new Google Chrome window on this screen. Each screen
     has its own new Chrome profile."""
-    s = {} if SHARED_DISPLAY else current()
-    profile = [f"--user-data-dir={os.path.expanduser('~')}/.cache/t3os/spaces/{s['n']}/chrome"] if s else []
-    spawn([*CHROME, *profile, "--new-window", url])
+    with action("No window was opened."):
+        s = {} if SHARED_DISPLAY else current()
+        profile = [f"--user-data-dir={os.path.expanduser('~')}/.cache/t3os/spaces/{s['n']}/chrome"] if s else []
+        spawn([*CHROME, *profile, "--new-window", url])
     downloads = f" Downloads go to ~/Downloads/screen-{s['n']}/." if s else ""
     return told("opened. Wait for it to load. Then take a screenshot." + downloads)
 
@@ -540,7 +557,8 @@ def launch(command: str) -> str:
     "pnpm dev:desktop". It runs in a login shell in your working directory.
     This tool does not wait for it. On a private screen, output goes to the
     journal. The reply then names the unit."""
-    unit = spawn(["bash", "-lc", command])
+    with action("No program was started."):
+        unit = spawn(["bash", "-lc", command])
     return told(f"started. Read output with: journalctl --user -u {unit}" if unit else "started")
 
 
@@ -581,6 +599,9 @@ def call(rid, params: dict) -> None:
         result = {"content": content(fn(**(params.get("arguments") or {})))}
     except Exception as e:
         result = {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
+    finally:
+        cancelled.discard(rid)
+        del calling.id
     send({"jsonrpc": "2.0", "id": rid, "result": result})
 
 
