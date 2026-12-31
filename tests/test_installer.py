@@ -493,7 +493,7 @@ echo "failed: ${failed[*]-}"
     def test_two_steps_never_use_apt_at_the_same_time(self):
         text = (STICK / "root/usr/local/sbin/t3os-firstboot").read_text()
         steps = "one_apt() {" + text.split("\none_apt() {", 1)[1].split("\n# A power cut during", 1)[0]
-        script = "set -Eeuo pipefail\n" + steps.replace("/run/t3os-firstboot", "$PWD") \
+        script = "set -Eeuo pipefail\nstate=$PWD\n" + steps.replace("/run/t3os-firstboot", "$PWD") \
             .replace("/usr/local/sbin/t3os-desktop-setup", "setup") + r"""
 use_apt() { echo "$1 starts" >>apt; sleep 0.3; echo "$1 ends" >>apt; }
 setup() { use_apt desktop; false; echo "after the error"; }
@@ -523,8 +523,8 @@ wait $two
                     os.utime(Path(tmp, "retry"), (time.time() - minutes * 60,) * 2)
                 result = subprocess.run(["bash", "-c", script], cwd=tmp, text=True, capture_output=True,
                                         env={"names": names, "PATH": os.environ["PATH"]})
-                self.assertEqual((result.returncode, Path(tmp, "done").exists(), Path(tmp, "retry").exists()),
-                                 (0, True, False) if done else (1, False, True), result.stderr)
+                self.assertEqual((result.returncode, Path(tmp, "retry").exists()),
+                                 (0, False) if done else (1, True), result.stderr)
 
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(["bash", "-c", "find() { return 1; }\n" + script], cwd=tmp,
@@ -658,7 +658,7 @@ class DevToolsTests(unittest.TestCase):
         text = (STICK / "root/usr/local/sbin/t3os-firstboot").read_text()
         tools = "try_tool_install() {" + text.split("\ntry_tool_install() {", 1)[1].split("\n# The agent screen:", 1)[0]
         # as_user runs its commands in the same way, but as the user.
-        script = """as_user() { bash -c "set -o pipefail; $1"; }\none_apt() { :; }\nsleep() { :; }\n""" + tools + "\ntools"
+        script = """state=$PWD\nas_user() { bash -c "set -o pipefail; $1"; }\none_apt() { :; }\nsleep() { :; }\n""" + tools + "\ntools"
         for status, ran in (("18", ""), ("0", "https://vite.plus\nhttps://astral.sh/uv/install.sh\n")):
             with self.subTest(curl=status), tempfile.TemporaryDirectory() as tmp:
                 Path(tmp, "curl").write_text('#!/bin/sh\necho "echo $2 >>ran"\nexit $STATUS\n')

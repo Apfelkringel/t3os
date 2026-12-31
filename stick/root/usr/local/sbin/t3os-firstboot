@@ -197,10 +197,13 @@ try_tool_install() {
   as_user "$1" && return 0
   echo "t3os: retrying $2 in 10 s"
   sleep 10
-  as_user "$1" || echo "t3os: $2 failed"
+  as_user "$1" && return 0
+  echo "$2" >>"$state/tools.failed"
+  echo "t3os: $2 failed"
 }
 
 tools() {
+  : >"$state/tools.failed"
   # Get Node and npx before an optional GitHub release can stop the tool list.
   # Not through a pipe: half of an installer can leave a program, and then the retry skips it.
   try_tool_install 'command -v vp >/dev/null || { script=$(curl -fsSL https://vite.plus) && bash <<<"$script"; }' 'Vite+'
@@ -310,7 +313,6 @@ rm "$state/retry"
 # Timers that started before the clock was corrected can have a last run in the future.
 # systemd ignores that, and then does not catch up on a run that the PC missed.
 find /var/lib/systemd/timers -name 'stamp-*' -newermt now -exec touch {} + || true
-touch "$state/done"
 finished=()
 # The packages of first boot take about 2 GB of the root volume.
 apt-get clean || true
@@ -325,13 +327,18 @@ elif [[ -z $ts ]]; then
 fi
 if ((${#failed[@]})); then
   status "incomplete, ${failed[*]} failed (see $state/${failed[0]}.log): ssh $user@$(hostname) $ts"
-elif grep -q '^t3os: .* failed$' "$state/tools.log"; then
+elif [[ ! -f $state/tools.log || ! -f $state/tools.failed || -s $state/tools.failed ]]; then
   status "dev tools incomplete (see $state/tools.log): ssh $user@$(hostname) $ts"
 else
   status "ready: ssh $user@$(hostname) $ts"
 fi
 count_install || true
 # Always reboot once: the new kernels, the RAM that kdump held, and the user's new
-# GPU groups (for the agent screen) all take effect only after a reboot. The
-# done stamp keeps this unit from running again.
-systemctl reboot
+# GPU groups (for the agent screen) all take effect only after a reboot.
+sync
+touch "$state/done"
+if ! systemctl reboot; then
+  rm "$state/done"
+  status "reboot failed, retrying in 20 s"
+  exit 1
+fi

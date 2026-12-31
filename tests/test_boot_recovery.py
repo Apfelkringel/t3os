@@ -137,3 +137,48 @@ tries=0
         settings.write_text('{"custom":true}')
         self.assertIn("started", self.installer("t3code").stdout)
         self.assertEqual(settings.read_text(), '{"custom":true}')
+
+    def finish(self, before="", **env):
+        body = r"""
+failed=()
+hostname() { echo box; }
+status() { echo "$*"; return "$display"; }
+systemctl() { echo "$*"; return "$reboot"; }
+count_install() { :; }
+sync() { :; }
+apt-get() { :; }
+timeout() { echo local; }
+find() { :; }
+""" + before + "\n" + BOOT[BOOT.index("# Timers that started"):].replace("/var/cache/t3os", "./cache")
+        return self.boot(body, **{"display": "0", "reboot": "0", **env})
+
+    def test_completion_requires_a_written_status_and_an_accepted_reboot(self):
+        (self.root / "tools.log").touch()
+        (self.root / "tools.failed").touch()
+        for key in ("display", "reboot"):
+            result = self.finish(**{key: "1"})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((self.root / "done").exists(), result.stdout)
+            if key == "display":
+                self.assertNotIn("reboot", result.stdout)
+        done = self.finish()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("ready: ssh", done.stdout)
+        self.assertTrue((self.root / "done").exists())
+
+    def test_dev_tool_status_is_independent_of_the_log_text(self):
+        before = section("try_tool_install() {", "# The agent screen:") + r"""
+as_user() { printf 'partial'; return "$failure"; }
+one_apt() { ( "$@" ); }
+sleep() { :; }
+tools >tools.log
+"""
+        broken = self.finish(before, failure="1")
+        self.assertIn("dev tools incomplete", broken.stdout, broken.stderr)
+        self.assertIn("Playwright dependencies", (self.root / "tools.failed").read_text())
+        fixed = self.finish(before, failure="0")
+        self.assertIn("ready: ssh", fixed.stdout, fixed.stderr)
+        (self.root / "tools.log").write_text("t3os: something failed\n")
+        self.assertIn("ready: ssh", self.finish().stdout)
+        (self.root / "tools.log").unlink()
+        self.assertNotIn("ready: ssh", self.finish().stdout)
