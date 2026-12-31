@@ -401,9 +401,14 @@ def topics(copy: Copy) -> List[Tuple[str, str, str]]:
 
 def guide(args: argparse.Namespace) -> None:
     entries, _ = history()
-    if args.topic == "update" and entries and entries[-1].get("fork"):
-        return show_update(entries)
-    copy, note = newest_copy(newest_release())
+    if entries and entries[-1].get("fork"):
+        if args.topic == "update":
+            return show_update(entries)
+        copy, note = folder(GUIDE), "Using the guide installed with this fork. "
+        if not topics(copy):
+            raise Stop("No complete guide on this PC. Read the README in the tested edition of the fork.")
+    else:
+        copy, note = newest_copy(newest_release())
     known = topics(copy)
     if not known:
         raise Stop(f"{note}There is no guide on this PC. Read {REPO}#readme")

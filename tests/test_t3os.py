@@ -509,6 +509,19 @@ class FeedbackTests(CommandTests):
 
 
 class UpdateTests(CommandTests):
+    def test_the_fork_uses_its_own_guide_even_when_an_official_release_is_available(self):
+        self.publish(NEW)
+        self.history.write_text(json.dumps({**INSTALL, "fork": True}) + "\n")
+        code, out = self.run_command("guide", "catches")
+        self.assertEqual(code, 0, out)
+        self.assertIn("advice from 0.0.1", out)
+        self.assertNotIn("advice from 0.0.2", out)
+        (self.tmp / "guide/README.md").unlink()
+        code, out = self.run_command("guide", "catches")
+        self.assertNotEqual(code, 0)
+        self.assertIn("edition", out)
+        self.assertFalse(self.server.asked)
+
     def test_update_help_on_a_fork_keeps_its_instructions_even_with_an_official_guide(self):
         self.publish(NEW, **{"docs/guide.txt": "update UPDATING.md Install a release\n"})
         self.history.write_text(json.dumps({**INSTALL, "fork": True}) + "\n")

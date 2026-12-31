@@ -54,7 +54,8 @@ Everything below this was written by my LLMs, not me.
 The version number belongs to upstream. The commit printed by the installer identifies
 the exact build. Keep `main` as a copy of upstream and publish tested builds on
 `edition`. An installed PC still announces new upstream versions. To update that PC,
-follow [the update instructions](UPDATING.md). Setup erases a disk.
+follow [the update instructions](UPDATING.md). Setup erases a disk. Use a full clone
+for this fork. `bin/publish` creates only the official release archive from `main`.
 
 Run `bin/fork-sync --check` in the clone to compare the current commit with the latest
 published release. It exits with 0 for current, 3 for a newer release and 1 on error.
