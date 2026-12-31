@@ -570,6 +570,54 @@ wait $two
 
 
 class DevToolsTests(unittest.TestCase):
+    def test_a_zero_byte_executable_is_not_a_tool(self):
+        source = (STICK / "install-linux-user.sh").read_text()
+        have = source[source.index("have() {"):source.index('if [[ "$(uname')]
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "broken"
+            for body, expected in (("", 1), ("#!/bin/sh\n", 0)):
+                tool.write_text(body)
+                tool.chmod(0o755)
+                result = subprocess.run(["/bin/bash", "-c", have + "have broken"], env={"PATH": tmp})
+                self.assertEqual(result.returncode, expected)
+
+    def test_a_failed_go_replacement_keeps_the_old_install(self):
+        source = (STICK / "install-linux-user.sh").read_text()
+        install = source[source.index("# Go lives"):source.index("# tig has")]
+        body = r"""
+set -uo pipefail
+BIN=$HOME/.local/bin TMP=$HOME
+have() { return 1; }
+log() { :; }
+warn() { echo "$*"; }
+curl() { echo go1.1; }
+tar() {
+  cat >/dev/null
+  mkdir -p "${!#}/go/bin"
+  for name in go gofmt; do echo new >"${!#}/go/bin/$name"; chmod +x "${!#}/go/bin/$name"; done
+}
+mv() {
+  if [[ $1 == */go && $2 == "$HOME/.local/go" && $fail == yes ]]; then return 7; fi
+  command mv "$@"
+}
+""" + install
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp, ".local/go/bin/go")
+            target.parent.mkdir(parents=True)
+            Path(tmp, ".local/bin").mkdir()
+            target.write_text("before")
+            for fail in ("yes", "no"):
+                result = subprocess.run(["bash", "-c", body], text=True, capture_output=True, cwd=tmp,
+                                        env={"HOME": tmp, "PATH": os.environ["PATH"], "fail": fail})
+                self.assertEqual(result.returncode == 0, fail == "no", result.stderr)
+                self.assertEqual(target.read_text(), "before" if fail == "yes" else "new\n")
+            self.assertEqual(Path(tmp, ".local/bin/go").resolve(), target.resolve())
+            target.write_text("working")
+            Path(tmp, ".local/bin/go").unlink()
+            subprocess.run(["bash", "-c", body], check=True, cwd=tmp,
+                           env={"HOME": tmp, "PATH": os.environ["PATH"], "fail": "yes"})
+            self.assertEqual(Path(tmp, ".local/bin/go").read_text(), "working")
+
     def test_a_tool_from_github_needs_a_release_tag(self):
         tools = {  # its newest tag, the file of that release, and where the program is in it
             "delta": ("0.1", "delta-0.1-x86_64-unknown-linux-musl.tar.gz", "delta-0.1-x86_64-unknown-linux-musl/delta"),
@@ -658,12 +706,14 @@ class DevToolsTests(unittest.TestCase):
         text = (STICK / "root/usr/local/sbin/t3os-firstboot").read_text()
         tools = "try_tool_install() {" + text.split("\ntry_tool_install() {", 1)[1].split("\n# The agent screen:", 1)[0]
         # as_user runs its commands in the same way, but as the user.
-        script = """state=$PWD\nas_user() { bash -c "set -o pipefail; $1"; }\none_apt() { :; }\nsleep() { :; }\n""" + tools + "\ntools"
+        installer = text[text.index("run_installer() {"):text.index("as_user() {")]
+        script = installer + """state=$PWD\nas_user() { bash -c "$(declare -f run_installer); $1"; }
+one_apt() { :; }\nsleep() { :; }\n""" + tools + "\ntools"
         for status, ran in (("18", ""), ("0", "https://vite.plus\nhttps://astral.sh/uv/install.sh\n")):
             with self.subTest(curl=status), tempfile.TemporaryDirectory() as tmp:
                 Path(tmp, "curl").write_text('#!/bin/sh\necho "echo $2 >>ran"\nexit $STATUS\n')
                 Path(tmp, "curl").chmod(0o755)
-                for name in ("bash", "sh"):
+                for name in ("bash", "sh", "env"):
                     Path(tmp, name).symlink_to(shutil.which(name))
                 Path(tmp, "ran").touch()
                 subprocess.run(["bash", "-c", script], cwd=tmp, env={"PATH": tmp, "STATUS": status}, capture_output=True)

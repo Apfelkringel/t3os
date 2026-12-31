@@ -14,7 +14,10 @@ export PATH="$BIN:$HOME/.bun/bin:$HOME/.local/share/pnpm/bin:$HOME/.local/share/
 
 log() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
-have() { command -v "$1" >/dev/null 2>&1; }
+have() {
+  local file
+  file=$(command -v "$1") && [[ -f $file && -s $file && -x $file ]]
+}
 
 if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
   printf 'This installer is for x86_64 Linux only.\n' >&2
@@ -55,7 +58,7 @@ install_file() {
 # because then the first half of a script runs before curl knows that the download failed.
 run_installer() {
   local script
-  script="$(curl -fsSL "$1")" && "${@:2}" <<<"$script"
+  script="$(curl -fsSL "$1" --max-time 120)" && [[ -n $script ]] && "${@:2}" <<<"$script"
 }
 
 if ! have jq; then
@@ -141,12 +144,38 @@ if ! have hyperfine; then
 fi
 
 # Go lives in ~/.local/go, with go and gofmt linked into ~/.local/bin.
+go_ready() { [[ -s $1/bin/go && -x $1/bin/go && -s $1/bin/gofmt && -x $1/bin/gofmt ]]; }
+
+install_go() {
+  local dest=$HOME/.local/go dir version
+  if go_ready "$dest"; then
+    ln -sf "$dest/bin/go" "$dest/bin/gofmt" "$BIN/"
+    return
+  fi
+  version=$(curl -fsSL 'https://go.dev/VERSION?m=text') || return 1
+  version=${version%%$'\n'*}
+  [[ -n $version ]] || return 1
+  dir=$(mktemp -d "$HOME/.local/.go.XXXXXXXX") || return 1
+  if ! curl -fsSL "https://go.dev/dl/$version.linux-amd64.tar.gz" | tar -xz -C "$dir" || ! go_ready "$dir/go"; then
+    rm -rf "$dir"
+    return 1
+  fi
+  if [[ -e $dest || -L $dest ]]; then
+    mv "$dest" "$dir/previous" || { rm -rf "$dir"; return 1; }
+  fi
+  if ! mv "$dir/go" "$dest"; then
+    if [[ -e $dir/previous || -L $dir/previous ]]; then
+      mv "$dir/previous" "$dest" || { warn "The previous Go install is in $dir/previous"; return 1; }
+    fi
+    rm -rf "$dir"
+    return 1
+  fi
+  ln -sf "$dest/bin/go" "$dest/bin/gofmt" "$BIN/" && rm -rf "$dir"
+}
+
 if ! have go; then
   log "Installing Go"
-  v="$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1)"
-  curl -fsSL "https://go.dev/dl/${v}.linux-amd64.tar.gz" | tar -xz -C "$TMP" &&
-    rm -rf "$HOME/.local/go" && mv "$TMP/go" "$HOME/.local/go" &&
-    ln -sf "$HOME/.local/go/bin/go" "$HOME/.local/go/bin/gofmt" "$BIN/"
+  install_go
 fi
 
 # tig has no static release builds. On dpkg systems, extract the distro

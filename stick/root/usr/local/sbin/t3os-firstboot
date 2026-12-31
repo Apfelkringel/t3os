@@ -205,9 +205,8 @@ try_tool_install() {
 tools() {
   : >"$state/tools.failed"
   # Get Node and npx before an optional GitHub release can stop the tool list.
-  # Not through a pipe: half of an installer can leave a program, and then the retry skips it.
-  try_tool_install 'command -v vp >/dev/null || { script=$(curl -fsSL https://vite.plus) && bash <<<"$script"; }' 'Vite+'
-  try_tool_install 'command -v uv >/dev/null || { script=$(curl -fsSL https://astral.sh/uv/install.sh) && UV_NO_MODIFY_PATH=1 sh <<<"$script"; }' 'uv'
+  try_tool_install '[[ -s $(command -v vp) ]] || run_installer https://vite.plus bash' 'Vite+'
+  try_tool_install '[[ -s $(command -v uv) ]] || run_installer https://astral.sh/uv/install.sh env UV_NO_MODIFY_PATH=1 sh' 'uv'
   try_tool_install 'bash /usr/local/share/t3os/install-linux-user.sh' 'user tools'
   one_apt try_tool_install 'npx -y playwright@latest install-deps chromium' 'Playwright dependencies'
 }
