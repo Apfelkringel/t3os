@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -108,6 +109,27 @@ class TimeTests(unittest.TestCase):
 
 
 class TailscaleTests(unittest.TestCase):
+    def test_bad_status_or_expiry_never_reports_a_healthy_connection(self):
+        box = self._box(linux=True)
+        for value in (None, [], {"BackendState": "Running", "Self": [1]},
+                      {"BackendState": "Running", "Self": {"DNSName": 42}},
+                      {"BackendState": "Running", "Self": {"KeyExpiry": "unknown"}},
+                      {"BackendState": "Running", "Self": {"KeyExpiry": 123}}):
+            with self.subTest(value=value), mock.patch.object(box, "which", return_value="/usr/bin/tailscale"), \
+                    mock.patch.object(doctor, "run", return_value=(0, json.dumps(value), "")):
+                self.assertIn(doctor.boot_tailscale(box)[0], (doctor.WARN, doctor.FAIL))
+
+    def test_fractional_expiry_and_offset_are_read_together(self):
+        box = self._box(linux=True)
+        reply = json.dumps({"BackendState": "Running", "Self": {"KeyExpiry": "2032-01-15T00:00:00.123456789+02:00"}})
+        with mock.patch.object(box, "which", return_value="/usr/bin/tailscale"), \
+                mock.patch.object(doctor, "run", return_value=(0, reply, "")), \
+                mock.patch.object(doctor, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2032, 1, 1, tzinfo=timezone.utc)
+            result, detail = doctor.boot_tailscale(box)
+            self.assertEqual(result, doctor.FAIL)
+            self.assertIn("13 days", detail)
+
     def _box(self, linux: bool, path: str = "") -> doctor.Box:
         box = object.__new__(doctor.Box)
         box.linux = linux

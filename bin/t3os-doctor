@@ -462,19 +462,26 @@ def boot_tailscale(box: Box) -> Result:
         status = json.loads(out)
     except ValueError:
         return FAIL, "tailscale not running: " + (last_line(err) or f"exit {rc}")
+    if not isinstance(status, dict):
+        return FAIL, "cannot read the Tailscale status"
     if status.get("BackendState") == "NeedsLogin" and not status.get("HaveNodeKey"):
         if Path("/etc/t3os/tailscale-tags").exists():  # the stick had a key
             return FAIL, "the key or tags from the stick did not work. To join without tags: sudo tailscale up --operator=$USER --advertise-tags="
         return SKIP, "Tailscale is not set up, so the box is on the local network only"
     if status.get("BackendState") != "Running":
         return FAIL, f"tailscale is {status.get('BackendState')}"
-    me = status.get("Self") or {}
-    name = (me.get("DNSName") or "").rstrip(".")
+    me = status.get("Self")
+    if rc != 0 or not isinstance(me, dict) or not isinstance(me.get("DNSName", ""), str):
+        return WARN, "cannot read this PC's Tailscale status"
+    name = me.get("DNSName", "").rstrip(".")
     expiry = me.get("KeyExpiry")
-    if not expiry:
+    if expiry in (None, ""):
         return OK, name
-    left = datetime.strptime(expiry[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) \
-        - datetime.now(timezone.utc)
+    try:
+        stamp = re.sub(r"\.\d+(?=Z|[+-])", "", expiry)
+        left = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z") - datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        return WARN, "cannot read when the Tailscale node key expires"
     return (FAIL if left.days < 14 else WARN), \
         f"node key expires {expiry[:10]} ({left.days} days); then it drops off until someone logs in"
 
