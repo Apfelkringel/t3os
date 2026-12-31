@@ -23,6 +23,25 @@ class InstallChecks(unittest.TestCase):
             result = self.command("systemctl --user is-active", mocks, active=active)
             self.assertEqual(result == 0, active == "both")
 
+    def test_wait_for_both_managers_and_keep_diagnostics_for_degraded_units(self):
+        mocks = """
+timeout() { if [[ $* == *--user* ]]; then return 0; fi; return "$state"; }
+systemctl() { return "$list"; }
+"""
+        for state, listing in (("0", "0"), ("1", "0"), ("1", "1"), ("124", "0")):
+            result = self.command("is-system-running", mocks, state=state, list=listing)
+            self.assertEqual(result == 0, listing == "0" and state != "124")
+
+    def test_accept_only_one_current_ready_status(self):
+        body = VM.split('echo "== status"', 1)[1].split('echo "== version"', 1)[0]
+        mocks = 'work=.; box() { printf "%s\\n" "$issue"; }; fail() { exit 1; }\n'
+        ready = "  t3os: ready: ssh tester@pc"
+        for issue in (ready, "  t3os: incomplete\nold " + ready, "  t3os: incomplete\n" + ready):
+            with tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(["/bin/bash", "-ec", mocks + body], cwd=tmp, capture_output=True,
+                                        env={"PATH": "/usr/bin:/bin", "issue": issue})
+                self.assertEqual(result.returncode == 0, issue == ready)
+
     def test_import_must_fail_promptly_without_a_display(self):
         mocks = 'timeout() { if [[ $2 == import ]]; then return "$rc"; fi; [[ $2 == xdpyinfo ]]; }'
         for display, rc in (("", "1"), (":99", "1"), ("", "124"), ("", "127"), ("", "0")):

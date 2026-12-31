@@ -426,6 +426,14 @@ dpkg-query() {
             else:
                 self.assertFalse(out.exists())
 
+    def test_an_unusable_agent_updater_does_not_get_packed(self):
+        updater = self.stick / "root/usr/local/bin/t3os-update-agents"
+        updater.chmod(0o644)
+        result = self.build(T3OS_LAYER=str(self.tmp / "id.pub"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(updater.name, result.stderr)
+        self.assertFalse((self.tmp / "xorriso").exists())
+
     def test_a_failed_download_keeps_the_key_of_github(self):
         apt = self.tmp / "apt"
         (apt / "sources.list.d").mkdir(parents=True)

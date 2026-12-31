@@ -302,6 +302,9 @@ done < <(echo "- docs/guide.txt" && grep -v '^#' "$root/docs/guide.txt")
 # These are public system files. cp obeys the umask, and a private mode here
 # hides user units and tools from the login user on the installed box.
 chmod -R u=rwX,go=rX "$stage/t3os/root"
+for program in "$stage"/t3os/root/usr/local/{bin,sbin}/* "$stage"/t3os/root/usr/local/lib/t3os/{console,panel,release}; do
+  [[ -s $program && -x $program ]] || fail "cannot run ${program##*/} on the installed PC"
+done
 
 # The setup machine checks this ID over SSH before it sends credentials.
 build_id=$(date -u +%Y%m%d-%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(4))')
