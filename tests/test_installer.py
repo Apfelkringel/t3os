@@ -196,6 +196,20 @@ finish: subiquity/Late/run: Command returned non-zero exit status 1.
             self.assertNotIn("Nothing was erased", text)
             self.assertIn("Treat its old data as gone.", " ".join(text.split()))
 
+    def test_an_unknown_step_never_promises_the_disks_are_safe(self):
+        text = self.draw(("failed",), log="disk write error\n")
+        self.assertIn("Code INSTALL-FAILED.", text)
+        self.assertNotIn("Nothing was erased", text)
+        self.assertLessEqual(max(map(len, text.splitlines())), 80)
+
+    def test_a_zero_error_summary_does_not_replace_the_real_error(self):
+        for summary in ("0 errors, 0 warnings", "0 errors 0 failed", "Errors: 0, Failed: 0", "No error reported",
+                        "Finished with 0 error(s), 0 failed.", "Completed without errors."):
+            text = self.draw(("failed",), log=f"write failed\n{summary}\n")
+            self.assertIn("write failed", text)
+        for summary in ("0 errors, 1 failed", "10 errors, 0 warnings", "device error: 0x80070005"):
+            self.assertIn(summary, self.draw(("failed",), log=f"write failed\n{summary}\n"))
+
     def test_a_failure_shows_an_error_that_is_only_in_the_events(self):
         events = """subiquity/Install/install:
  subiquity/Install/install/curtin_install: installing missing packages

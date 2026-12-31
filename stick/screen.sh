@@ -21,7 +21,7 @@ yellow_bar="${esc}[30;43m" red_bar="${esc}[97;41m" pink_bar="${esc}[97;45m"
 release=$("$here/root/usr/local/lib/t3os/release" "$here/history.jsonl" 2>/dev/null)
 # Only ASCII, so that a byte is a column when `step` cuts a long name.
 disk=$(cat "$run/disk" 2>/dev/null | LC_ALL=C tr -cd ' -~')
-at=$(cat "$run/step" 2>/dev/null || echo 1)
+at=$(cat "$run/step" 2>/dev/null || true)
 
 bar() { printf '%s\n' "$1$(printf '%-76s' "")$off" "$1$(printf '  %-74s' "$2")$off" "$1$(printf '%-76s' "")$off" ''; }
 text() { printf '%s\n' "$1" | fold -s -w 72 | sed 's/^/  /'; }
@@ -37,12 +37,19 @@ callout() { # <bar color> <code> <title> <text> [<what to do>]...
   {
     bar "$color" "$title"
     text "$what"
-    if [ "$at" -lt 2 ]; then
+    case $at in
+    1)
       printf '\n  %s\n' "${green}Nothing was erased. The disks are as they were.$off"
-    else
+      ;;
+    2 | 3 | 4)
       echo
       text "The install had started to erase ${disk:-the disk}. Treat its old data as gone. Other disks were not touched."
-    fi
+      ;;
+    *)
+      echo
+      text "The installer cannot tell which step ran. Treat ${disk:-the disk} as possibly erased until you check."
+      ;;
+    esac
     if [ $# -gt 0 ]; then
       printf '\n  %s\n' "${bold}What to do$off"
       n=0
@@ -134,12 +141,22 @@ failed)
     sed -E '/^ +subiquity\//d; s|^subiquity/[^ ]*||' |
     grep -vE "^ *(\+|start:|finish:|running |raise |Command: |Exit code|Reason: |Stdout: |mdadm: |An error occurred)" |
     grep -vE "returned non-zero|Command execution failure|Unexpected error while running|Stderr: *('')?$|^ *Traceback|before retry|dmesg\(1\)" |
-    grep -iE 'error|fail|cannot|can.t|unable|not |no such|no space|denied|missing|invalid' | tail -n 1 |
+    awk '{
+      line = tolower($0)
+      do {
+        changed = 0
+        changed += gsub(/(^|[^0-9])0[ \t]+(error(\(s\)|s)?|failed|failure(\(s\)|s)?)([^a-z0-9_]|$)/, " ", line)
+        changed += gsub(/(^|[^a-z0-9_])(errors?|failed|failures?)[ \t]*[:=][ \t]*0([^a-z0-9_]|$)/, " ", line)
+        changed += gsub(/(^|[^a-z0-9_])(no|without|zero)[ \t]+(errors?|failures?)([^a-z0-9_]|$)/, " ", line)
+      } while (changed > 0)
+      if (line ~ /error|fail|cannot|can.t|unable|not |no such|no space|denied|missing|invalid/) print
+    }' | tail -n 1 |
     sed -E 's/^ *(Stderr: *)?//' | tr -d '\033' | cut -c1-300)
   case $at in
   1) code=CHECK-FAILED part="while it checked the disks" ;;
   2) code=UBUNTU-FAILED part="while it installed Ubuntu" ;;
-  *) code=T3OS-FAILED part="while it added t3os" ;;
+  3 | 4) code=T3OS-FAILED part="while it added t3os" ;;
+  *) code=INSTALL-FAILED part="during the install" ;;
   esac
   callout "$red_bar" "$code" "THE INSTALL FAILED" "The installer broke $part. The last error was:
 
