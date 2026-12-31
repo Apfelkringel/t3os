@@ -620,7 +620,11 @@ def request(conn: socket.socket, msg: dict) -> dict:
 def connect() -> socket.socket:
     own_dir()
     conn = socket.socket(socket.AF_UNIX)
-    conn.connect(SOCK)
+    try:
+        conn.connect(SOCK)
+    except OSError:
+        conn.close()
+        raise
     return conn
 
 
@@ -639,9 +643,13 @@ def main() -> None:
     elif cmd == "when-idle" and len(sys.argv) > 2:
         for _ in range(100):
             if os.path.exists(SOCK):
-                break
+                with contextlib.suppress(FileNotFoundError, ConnectionRefusedError):
+                    conn = connect()
+                    break
             time.sleep(0.1)
-        with connect() as conn:
+        else:
+            sys.exit("The screen service did not start within 10 seconds. Check t3os-spaced and retry setup.")
+        with conn:
             reply = request(conn, {"op": "reserve"})
             if reply.get("ok") is not True:
                 if reply.get("error") == "bad request reserve":

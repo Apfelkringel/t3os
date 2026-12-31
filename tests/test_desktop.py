@@ -669,6 +669,25 @@ class SpaceDaemonTests(unittest.TestCase):
             self.assertEqual(json.loads(agent.makefile().readline())["n"], 1)
             self.assertIn("error", space.request(other, {"op": "reserve"}))
 
+    def test_restart_waits_for_a_listening_service_and_gives_up_on_a_stale_socket(self):
+        space = self.space
+        server = space.Server(space.SOCK, space.Session, bind_and_activate=False)
+        self.addCleanup(server.server_close)
+        server.server_bind()
+        run = self.mocks["subprocess"].run
+
+        def listen(_):
+            server.server_activate()
+            threading.Thread(target=server.handle_request, daemon=True).start()
+
+        with mock.patch.object(sys, "argv", ["t3os-space", "when-idle", "restart"]):
+            with self.assertRaises(SystemExit):
+                space.main()
+            run.assert_not_called()
+            self.mocks["time"].sleep.side_effect = listen
+            space.main()
+            run.assert_called_once_with(["restart"], check=True)
+
     def test_restart_requires_an_idle_reservation_even_on_an_older_daemon(self):
         space = self.space
         run = self.mocks["subprocess"].run
