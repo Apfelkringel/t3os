@@ -112,7 +112,12 @@ def number(version: Optional[str]) -> Tuple[int, ...]:
 def newest_release() -> Optional[Release]:
     """None when GitHub does not answer in 3 seconds. A withdrawn release is not the newest."""
     status, body = curl(f"{RELEASES}/latest/download/VERSION", 3)
-    return parse_version(body.decode(errors="replace")) if status == 200 else None
+    release = parse_version(body.decode(errors="replace")) if status == 200 else None
+    if release:
+        # A manual check can learn about a withdrawal before the next daily notice.
+        with contextlib.suppress(OSError):
+            notice_state(asked=time.time(), newest=list(release))
+    return release
 
 
 class Copy(NamedTuple):
@@ -718,7 +723,7 @@ def update(args: argparse.Namespace) -> None:
     else:
         line.update(done_line(now, start))
     append({**line, "by": agent()})
-    if args.action != "start":  # an agent can die in the middle, and then the next session must hear about it
+    if args.action != "start" and not (start and args.action == "declined"):
         try:
             notice_state(told=time.time())
         except OSError as error:  # the record is saved, and a second try would find no open update
@@ -755,8 +760,11 @@ def done_line(now: dict, start: dict) -> dict:
 def show_update(entries: List[dict]) -> None:
     now, newest = (entries[-1] if entries else {}), newest_release()
     start = open_start(entries)
-    print(f"{test_note()}This PC runs {label(now)}. {compare(now, newest).replace('See what changed: t3os update', '').strip()}")
     tried = unfinished(entries)
+    if tried and newest and newest.commit == now.get("commit"):
+        print(f"{test_note()}The recorded version matches the newest release, {label(now)}.")
+    else:
+        print(f"{test_note()}This PC runs {label(now)}. {compare(now, newest).replace('See what changed: t3os update', '').strip()}")
     for entry in tried:
         print(f"UNFINISHED UPDATE to {label(entry.get('target') or {})}, started {entry.get('time')} by {entry.get('by')}.")
     if tried:  # without the reason of a stop: it can have private text, and people post this output
@@ -765,6 +773,10 @@ def show_update(entries: List[dict]) -> None:
                    or number(newest.version) < number(now.get("version"))):
         # A release can have been withdrawn even when there is nothing to install.
         prune_guides(newest, keep_older=True)
+        if tried and now.get("commit"):
+            print("Check which files may differ from the recorded version. Compare them with your backup before changing them.")
+            for entry in tried:
+                print(f"  git diff {entry['target']['commit']} {now['commit']} -- stick bin")
         return
     copy, note = newest_copy(newest)
     text = copy.read("UPDATING.md")
@@ -789,9 +801,17 @@ def notice_state(**change) -> dict:
 
     def read():
         try:
-            return json.loads(path.read_text())
+            state = json.loads(path.read_text())
         except (OSError, ValueError):
             return {}
+        if not isinstance(state, dict):
+            return {}
+        newest = state.get("newest")
+        if newest is not None and not (isinstance(newest, list) and len(newest) == 3
+                                       and valid_build(Release(*newest)._asdict())):
+            state.pop("newest")
+            state.pop("asked", None)
+        return state
 
     if not change:
         return read()
@@ -826,16 +846,16 @@ def notice(entries: List[dict]) -> None:
     if not recent(state.get("asked")):
         # Saved before the request, so an outage costs one wait a day, in one session.
         state = notice_state(asked=time.time(), newest=None)
-        newest = newest_release()
-        if newest:
-            state = notice_state(newest=list(newest))
+        if newest_release():
+            state = notice_state()
     now, start = (entries[-1] if entries else {}), open_start(entries)
-    if start and time.time() - seconds(start.get("time")) < 3600:
+    if start and 0 <= time.time() - seconds(start.get("time")) < 3600:
         return  # it can still run
     if recent(state.get("told")) and state["told"] > (seconds(start.get("time")) + 1 if start else 0):
         return
     declined = [(e.get("target") or {}).get("version") for e in entries if e.get("kind") == "update-declined"]
-    version = (state.get("newest") or [None])[0]
+    newest = state.get("newest")
+    version = newest[0] if newest else None
     then = "Then run: t3os update told. If you cannot run commands, ignore this."
     if start:
         print(f"t3os: an update to {label(start.get('target') or {})} started on {start.get('time')} and has no end. "
@@ -843,6 +863,9 @@ def notice(entries: List[dict]) -> None:
     elif number(now.get("version")) < number(version) and version not in declined:
         print(f"{test_note()}t3os {version} is out, and this PC runs {label(now)}. Tell your user in one line. {then} "
               "Update only after they say yes. Details: t3os update")
+    elif newest and version == now.get("version") and version not in declined and newest[2] != now.get("commit"):
+        print(f"{test_note()}t3os {version} has the same version as this PC but a different commit. "
+              f"Check local changes with t3os update. {then}")
 
 
 # -------------------------------------------------------------------- main

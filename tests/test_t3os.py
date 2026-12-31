@@ -726,12 +726,49 @@ class UpdateTests(CommandTests):
         self.assertIn("0.0.2 is out", self.notice())
         self.publish(OLD)
         self.assertIn("This PC runs it.", self.run_command("info")[1])
+        self.assertEqual(self.notice(), "")
         self.server.files = {}  # the next daily checks get a 404
         for day in (1, 1, 2):
             self.assertEqual(self.notice(days=day), "")
         self.assertEqual(len(self.server.asked), 4)
         self.publish(NEXT)
         self.assertIn("0.0.10 is out", self.notice(days=3))
+
+    def test_notice_survives_bad_cache_data_and_replaced_releases(self):
+        replaced = OLD._replace(commit="d" * 40)
+        self.publish(replaced)
+        t3os.CACHE.mkdir()
+        for bad in ([], None, {"asked": time.time(), "newest": ["not a release"]}):
+            with self.subTest(bad=bad):
+                (t3os.CACHE / "notice.json").write_text(json.dumps(bad))
+                self.assertIn("same version", self.notice())
+        self.publish(NEW)
+        self.assertEqual(self.run_command("update", "start")[0], 0)
+        (t3os.CACHE / "notice.json").write_text("null")
+        code, out = self.run_command("update", "done", stdin='{"applied":[]}')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.lines()[-1]["version"], NEW.version)
+        self.assertIn("told", t3os.notice_state())
+
+    def test_neither_a_future_start_nor_declining_another_release_hides_an_unfinished_update(self):
+        self.publish(NEW)
+        self.assertEqual(self.run_command("update", "start")[0], 0)
+        self.assertIn("has no end", self.notice(days=-2))
+        with mock.patch.object(t3os.time, "time", return_value=time.time() + 7200):
+            self.assertEqual(self.run_command("update", "declined", NEXT.version)[0], 0)
+        self.assertIn("has no end", self.notice(days=3 / 24))
+
+    def test_recovery_advice_remains_when_a_stopped_update_was_withdrawn(self):
+        self.publish(NEW)
+        self.run_command("update", "start")
+        self.run_command("update", "stopped", "private notes")
+        self.publish(OLD)
+        code, out = self.run_command("update")
+        self.assertEqual(code, 0, out)
+        self.assertIn("UNFINISHED", out)
+        self.assertIn(f"git diff {NEW.commit} {OLD.commit} -- stick bin", out)
+        self.assertNotIn("private notes", out)
+        self.assertNotIn("This PC runs it.", out)
 
     def test_notice_about_an_update_that_never_ended(self):
         self.publish(NEW)
