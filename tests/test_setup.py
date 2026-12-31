@@ -873,7 +873,7 @@ tar() { return 1; }
                         self.assertIn("close live apps", result.stderr)
 
     def test_the_main_screen_does_not_replace_a_forward_of_the_user(self):
-        share = (STICK / "desktop.sh").read_text().split("restart t3os-wm t3os-panel t3os-spaced'\n", 1)[1] \
+        share = (STICK / "desktop.sh").read_text().split("restart t3os-panel t3os-spaced'\n", 1)[1] \
             .split("\n# Migrate the old Claude registration", 1)[0]
         mocks = """
 r() { bash -c "$1"; }
@@ -964,6 +964,7 @@ export -f tailscale
 r() { eval "$1"; }
 restart() { eval "$1"; }
 systemctl() { if [[ $2 == restart ]]; then echo restarted; fi; }
+openbox() { :; }
 xdpyinfo() { echo "  dimensions:    $size pixels (264x174 millimeters)"; }
 xrandr() {
     case "$1" in
@@ -978,6 +979,64 @@ xrandr() {
                 result = subprocess.run(["bash", "-c", mocks + setup + " &&\n" + setup], env={"size": size},
                                         text=True, capture_output=True)
                 self.assertEqual((result.returncode, result.stdout.splitlines()), (0, output), result.stderr)
+
+    def test_desktop_reconfigures_running_openbox_without_restarting_wm(self):
+        script = (STICK / "desktop.sh").read_text()
+        restart_fn = script[script.index("restart() {\n"):script.index("\n# Setup adds the user")]
+        refresh = script[script.index("r 'systemctl --user daemon-reload &&\n"):script.index("\n# Tailscale would")]
+        mocks = r"""
+set -euo pipefail
+r() { (eval "$1"); }
+systemctl() {
+    case "$*" in
+        "--user -q is-active t3os-wm") [[ $wm_state == active ]] ;;
+        "--user -q is-active dbus") return 1 ;;
+        "--user show-environment") ;;
+        "--user enable --now "*) shift 3; echo "enable:$*" ;;
+        "--user restart "*) shift 2; echo "restart:$*" ;;
+        "--user daemon-reload") ;;
+        *) return 1 ;;
+    esac
+}
+t3os-space() {
+    [[ $1 == when-idle ]] || return 99
+    shift
+    echo "when-idle"
+    "$@"
+}
+xdpyinfo() { echo "  dimensions:    1440x900 pixels"; }
+openbox() {
+    echo "openbox:$DISPLAY:$*"
+    [[ $ob_rc == 0 ]]
+}
+"""
+        cases = (
+            ("rerun", "active", "", "0", 0,
+             ["enable:t3os-display t3os-wm t3os-panel t3os-spaced",
+              "openbox::99:--reconfigure",
+              "when-idle",
+              "restart:t3os-panel t3os-spaced"]),
+            ("fresh", "inactive", "", "0", 0,
+             ["enable:t3os-display t3os-wm t3os-panel t3os-spaced",
+              "when-idle",
+              "restart:t3os-panel t3os-spaced"]),
+            ("rerun_force", "active", "1", "0", 0,
+             ["enable:t3os-display t3os-wm t3os-panel t3os-spaced",
+              "openbox::99:--reconfigure",
+              "restart:t3os-panel t3os-spaced"]),
+            ("reconfigure_fails", "active", "", "1", 1,
+             ["enable:t3os-display t3os-wm t3os-panel t3os-spaced",
+              "openbox::99:--reconfigure"]),
+        )
+        for name, wm_state, force, ob_rc, rc, expected in cases:
+            with self.subTest(case=name):
+                result = subprocess.run(
+                    ["bash", "-c", mocks + restart_fn + "\n" + refresh],
+                    env={"wm_state": wm_state, "FORCE": force, "ob_rc": ob_rc},
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected, result.stderr)
 
 
 class GitHubSetupTests(unittest.TestCase):

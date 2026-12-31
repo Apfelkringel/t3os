@@ -101,17 +101,22 @@ done
 # refuses a new one with that name. --newmode fails when an earlier run made ours. That is fine.
 # The X server is up here, because t3os-wm waits for it.
 # The reload of dbus makes it read the portal file. It keeps all connections.
+# Reconfigure an already-running Openbox in place: restarting t3os-wm kills menu-started terminals
+# and tmux sessions in its control group.
 r 'systemctl --user daemon-reload &&
    if systemctl --user -q is-active dbus; then systemctl --user reload dbus; fi &&
    if systemctl --user show-environment | grep -Fxq "DISPLAY=:99"; then
      systemctl --user unset-environment DISPLAY
    fi &&
+   wm_active=0 &&
+   if systemctl --user -q is-active t3os-wm; then wm_active=1; fi &&
    systemctl --user enable --now t3os-display t3os-wm t3os-panel t3os-spaced &&
    export DISPLAY=:99 &&
    { xdpyinfo | grep -q " 1440x900 " ||
      { xrandr --newmode t3os-1440x900 0 1440 1440 1440 1440 900 900 900 900 2>/dev/null
-       xrandr --addmode VNC-0 t3os-1440x900 && xrandr --output VNC-0 --mode t3os-1440x900; }; }'
-restart 'systemctl --user restart t3os-wm t3os-panel t3os-spaced'
+       xrandr --addmode VNC-0 t3os-1440x900 && xrandr --output VNC-0 --mode t3os-1440x900; }; } &&
+   if [ "$wm_active" = 1 ]; then openbox --reconfigure; fi'
+restart 'systemctl --user restart t3os-panel t3os-spaced'
 # Tailscale would replace a forward that the user made on this port.
 r 'forwards=$(tailscale serve status --json) || exit
    if ! grep -q "\"5999\":" <<<"$forwards"; then
