@@ -29,8 +29,15 @@ sed() { /usr/bin/sed "$@"; }
 tr() { /usr/bin/tr "$@"; }
 diskutil() {
     case "$1" in
-      info) printf '   %s\n' "Device / Media Name:  USB" "Protocol:  USB" "Device Location:  External" \
-                "Disk Size:  16G (10 Bytes)" ;;
+      info)
+        name=USB bytes=10
+        if [[ $scenario == changed && -e queried ]]; then name=Other; fi
+        if [[ $scenario == unknown ]]; then bytes=unknown; fi
+        : >queried
+        printf '   %s\n' "Device / Media Name:  $name" "Protocol:  USB" "Device Location:  External" \
+                "Disk Size:  16G ($bytes Bytes)"
+        if [[ $scenario == failed && -e unmounted ]]; then return 1; fi ;;
+      unmountDisk) : >unmounted ;;
       eject) [[ $scenario != eject ]] ;;
     esac
 }
@@ -41,7 +48,10 @@ lsblk() {
       TRAN,TYPE*)
         if [[ $scenario == changed && -z $mounted ]]; then echo "usb disk Other 16G"
         else echo "usb disk USB 16G"; fi ;;
-      SIZE) if [[ $scenario == small ]]; then echo 9; else echo 10; fi ;;
+      SIZE)
+        case "$scenario" in
+          small) echo 9 ;; unknown) return 1 ;; failed) echo 10; return 1 ;; *) echo 10 ;;
+        esac ;;
       MODEL,SIZE) echo "USB          16G" ;;
       NAME,SIZE,LABEL*) echo "test 16G PHOTOS" ;;
       NAME,TYPE,MOUNTPOINTS)
@@ -120,6 +130,15 @@ PATH=/nonexistent
                     subprocess.run(["bash", "-c", f"set -euo pipefail\nstatus={tmp}/status\n{progress}progress 4100000000"],
                                    input=said, text=True, check=True, capture_output=True)
                     self.assertEqual(Path(tmp, "status").read_text(), last + "\n")
+
+    def test_only_write_the_drive_that_was_confirmed_at_its_known_size(self):
+        for system in ("Darwin", "Linux"):
+            for case in ("changed", "failed", "unknown"):
+                with self.subTest(system=system, case=case):
+                    result = self.flash(case, system=system)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("bash", result.stdout)
+                    self.assertNotIn("python3", result.stdout)
 
     def test_a_stopped_write_ends_the_status_file(self):  # flash() reads the file
         for system in ("Linux", "Darwin"):

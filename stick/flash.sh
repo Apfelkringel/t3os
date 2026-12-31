@@ -41,7 +41,8 @@ confirm() { # <model and size>
   fi
 }
 fits() { # <bytes on the disk>
-  [[ -z $1 ]] || (($1 >= size)) || fail "$disk is too small for the installer. Use a drive of 8 GB or more. Nothing was written"
+  [[ $1 =~ ^[0-9]+$ ]] || fail "cannot read the size of $disk"
+  ((10#$1 >= size)) || fail "$disk is too small for the installer. Use a drive of 8 GB or more. Nothing was written"
 }
 broken="write or check stopped. See the error above, and try another USB port or another drive"
 
@@ -71,13 +72,12 @@ progress() { # <size of the ISO>
 
 # What the disk is, to compare before the write. While somebody types a password, another
 # drive can get the same name.
-identity() {
-  if [[ $(uname -s) == Darwin ]]; then
-    diskutil info "$disk" | grep -E '(Media Name|Protocol|Device Location|Disk Size):'
-  else
-    lsblk -dno TRAN,TYPE,SERIAL,MODEL,SIZE "/dev/$disk"
-    cat "/sys/block/$disk/diskseq" 2>/dev/null || true # a new number each time a drive is plugged in
-  fi
+mac_identity() {
+  grep -E '(Media Name|Protocol|Device Location|Disk Size|Disk / Partition UUID|Device Tree Path):'
+}
+linux_identity() {
+  lsblk -dno TRAN,TYPE,SERIAL,MODEL,SIZE "/dev/$disk" || return 1
+  cat "/sys/block/$disk/diskseq" 2>/dev/null || true # a new number each time a drive is plugged in
 }
 
 if [[ $(uname -s) == Darwin ]]; then
@@ -85,14 +85,15 @@ if [[ $(uname -s) == Darwin ]]; then
   info=$(diskutil info "$disk")
   grep -Eq 'Device Location: +External' <<<"$info" || fail "$disk is not external"
   grep -Eq 'Protocol: +USB' <<<"$info" || fail "$disk is not USB"
-  before=$(identity)
+  before=$(mac_identity <<<"$info")
   diskutil list "$disk"
   size=$(stat -f %z "$iso")
   fits "$(sed -nE 's/^ *Disk Size:.*\(([0-9]+) Bytes\).*/\1/p' <<<"$info")"
   confirm "$(sed -nE 's/^ *(Device \/ Media Name|Disk Size): *([^(]*).*/\2/p' <<<"$info" | tr '\n' ' ')"
   sudo -v
   diskutil unmountDisk "/dev/$disk"
-  [[ $(identity) == "$before" ]] || fail "$disk changed before writing started; nothing was written"
+  after=$(diskutil info "$disk" | mac_identity) || fail "cannot check $disk again"
+  [[ $after == "$before" ]] || fail "$disk changed before writing started; nothing was written"
   # One sudo for write and check: a slow stick outlasts sudo's 5-minute cache.
   # cmp shows no progress, so a second dd feeds it.
   sudo bash -c 'set -eo pipefail
@@ -105,13 +106,15 @@ if [[ $(uname -s) == Darwin ]]; then
 else
   (LC_ALL=C; [[ $disk =~ ^[a-z]+$ ]]) && [[ -b /dev/$disk ]] || fail "give a whole disk like sdb"
   dev=/dev/$disk
-  before=$(identity)
+  before=$(linux_identity)
   read -r tran kind _ <<<"$before"
   [[ $tran == usb && $kind == disk ]] || fail "$dev is not a USB disk"
   lsblk -o NAME,SIZE,LABEL,MOUNTPOINTS "$dev"
   size=$(stat -c %s "$iso")
-  fits "$(lsblk -bdno SIZE "$dev")"
-  confirm "$(lsblk -dno MODEL,SIZE "$dev")"
+  capacity=$(lsblk -bdno SIZE "$dev") || fail "cannot read the size of $dev"
+  fits "$capacity"
+  model=$(lsblk -dno MODEL,SIZE "$dev") || fail "cannot identify $dev"
+  confirm "$model"
   # sudo-rs, the sudo of Ubuntu 26.04, wants a terminal for -v even without a password.
   sudo -n true 2>/dev/null || sudo -v
 
@@ -138,7 +141,8 @@ else
   while read -r part type mount; do
     [[ ( $type == disk || $type == part ) && -z $mount ]] || fail "$dev is still in use"
   done <<<"$check"
-  [[ $(identity) == "$before" ]] || fail "$dev changed before writing started; nothing was written"
+  after=$(linux_identity) || fail "cannot check $dev again"
+  [[ $after == "$before" ]] || fail "$dev changed before writing started; nothing was written"
   # Hold the disk exclusively while writing. This also catches mounts in
   # other namespaces and keeps verification in the same sudo session.
   sudo python3 -I - "$iso" "$dev" "$size" <<'PYTHON' 2>&1 | progress "$size" || fail "$broken"
