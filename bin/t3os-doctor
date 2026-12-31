@@ -1404,16 +1404,40 @@ def probe_command(target: str) -> List[str]:
             f"PATH={path}", user.pw_shell, "-c", remote]
 
 
+def parse_probe_result(payload: str) -> Optional[dict]:
+    try:
+        data = json.loads(payload)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or "error" in data:
+        return None
+    checks = data.get("checks")
+    if not isinstance(checks, dict) or not checks:
+        return None
+    if not all(isinstance(v, dict) and isinstance(v.get("status"), str) and v["status"] in RANK
+               and isinstance(v.get("detail"), str) for v in checks.values()):
+        return None
+    if any(field in data and not isinstance(data[field], str) for field in ("hostname", "os", "user")):
+        return None
+    return data
+
+
 def check_host(target: str, source: str) -> dict:
     try:
         proc = subprocess.run(probe_command(target), input=source, capture_output=True,
                               text=True, errors="replace", timeout=HOST_TIMEOUT)
         lines = [l for l in proc.stdout.splitlines() if l.startswith("T3RESULT ")]
-        if lines:
-            return {"name": target, **json.loads(lines[-1][len("T3RESULT "):])}
-        error = last_line(proc.stderr) or f"exit {proc.returncode}"
+        if lines and proc.returncode == 0:
+            parsed = parse_probe_result(lines[-1][len("T3RESULT "):])
+            if parsed is not None:
+                return {**parsed, "name": target}
+            error = last_line(proc.stderr) or "malformed probe output"
+        else:
+            error = last_line(proc.stderr) or f"exit {proc.returncode}"
     except subprocess.TimeoutExpired:
         error = f"no answer after {HOST_TIMEOUT}s"
+    except OSError as exc:
+        error = str(exc)
     return {"name": target, "error": error, "checks": {}}
 
 

@@ -749,6 +749,56 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(groups, set(doctor.GROUPS))
 
 
+class MultiHostTests(unittest.TestCase):
+    def test_malformed_or_truncated_ssh_reply_does_not_break_other_hosts(self):
+        good_payload = json.dumps({
+            "hostname": "good-box",
+            "os": "Linux 6.12",
+            "user": "tester",
+            "checks": {"boot.clock": {"status": "ok", "detail": "+0.0s"}},
+        })
+        bad_replies = (
+            ("truncated_json", 'T3RESULT {"hostname": "bad", "checks": {"boot.clock":', "Connection closed"),
+            ("non_dict_json", "T3RESULT [1, 2, 3]\n", ""),
+            ("missing_checks", 'T3RESULT {"hostname": "bad"}\n', ""),
+            ("no_checks", 'T3RESULT {"checks": {}}\n', ""),
+            ("wrong_type", 'T3RESULT {"checks":{"x":{"status":[],"detail":"test"}}}\n', ""),
+            ("bad_check_entry", 'T3RESULT {"hostname": "bad", "checks": {"boot.clock": "ok"}}\n', ""),
+            ("bad_status", 'T3RESULT {"hostname": "bad", "checks": {"boot.clock": {"status": "bogus", "detail": ""}}}\n', ""),
+        )
+        for case, bad_stdout, bad_stderr in bad_replies:
+            def fake_subproc(cmd, **kwargs):
+                if "host-bad" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, bad_stdout, bad_stderr)
+                return subprocess.CompletedProcess(cmd, 0, "T3RESULT " + good_payload + "\n", "")
+
+            with self.subTest(case=case), \
+                    mock.patch.object(doctor.subprocess, "run", side_effect=fake_subproc), \
+                    mock.patch.object(doctor.sys, "argv", ["t3os-doctor", "--json", "host-a", "host-bad", "host-b"]):
+                buf = []
+                with mock.patch("builtins.print", side_effect=lambda *a, **kw: buf.append(" ".join(map(str, a)))):
+                    rc = doctor.main()
+                self.assertEqual(rc, 1)
+                report = json.loads("\n".join(buf))
+                self.assertEqual([h["name"] for h in report], ["host-a", "host-bad", "host-b"])
+                self.assertNotIn("error", report[0])
+                self.assertIn("error", report[1])
+                self.assertEqual(report[1]["checks"], {})
+                self.assertNotIn("error", report[2])
+                rendered = doctor.render(report, False)
+                self.assertIn("host-a", rendered)
+                self.assertIn("host-bad", rendered)
+                self.assertIn("host-b", rendered)
+                masked = [doctor.mask(h, i) for i, h in enumerate(report, 1)]
+                self.assertIn("error", masked[1])
+
+        with mock.patch.object(doctor.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 1, "T3RESULT " + good_payload, "connection lost")):
+            self.assertIn("error", doctor.check_host("box", ""))
+        with mock.patch.object(doctor.subprocess, "run", side_effect=OSError("could not start ssh")):
+            self.assertIn("error", doctor.check_host("box", ""))
+
+
 class GitTmpPacksTests(unittest.TestCase):
     def _box(self, home: Path):
         box = object.__new__(doctor.Box)
