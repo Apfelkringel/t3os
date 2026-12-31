@@ -76,7 +76,7 @@ expected = json.loads(Path("build-files.json").read_text())
 files = {Path("README.md"), Path("UPDATING.md")}
 for folder in ("stick", "bin", "docs"):
     for base, dirs, names in os.walk(folder):
-        dirs[:] = [d for d in dirs if d != ".cache"]
+        dirs[:] = [d for d in dirs if d not in (".cache", "__pycache__")]
         files.update(Path(base, name) for name in names if name != ".DS_Store")
 for file in sorted(files | set(map(Path, expected))):
     if not file.is_file():
@@ -87,7 +87,7 @@ PY
   )
 elif [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
   # GitHub source archives and older releases have no checksums.
-  changes=$(find "$here" "$root"/{bin,docs,README.md,UPDATING.md} -name .cache -prune -o -type f ! -name .DS_Store -newer "$root/VERSION" -print)
+  changes=$(find "$here" "$root"/{bin,docs,README.md,UPDATING.md} \( -name .cache -o -name __pycache__ \) -prune -o -type f ! -name .DS_Store -newer "$root/VERSION" -print)
   # A release before 0.0.9 has no build-files.
   while IFS= read -r -d '' file; do
     [[ -e $root/$file || -L $root/$file ]] || changes+=${changes:+$'\n'}"$root/$file (missing)"
@@ -306,7 +306,7 @@ else
 fi
 mkdir -p "$stage/t3os/root/usr/local/share/t3os"
 cp -R "$here/root/." "$stage/t3os/root/"
-find "$stage/t3os/root" -name .DS_Store -exec rm -f {} +
+find "$stage/t3os/root" -name __pycache__ -prune -exec rm -rf {} + -o -name .DS_Store -exec rm -f {} +
 cp "$here/early.sh" "$here/late.sh" "$here/screen.sh" "$stage/t3os/"
 # First boot runs this for the dev tools.
 cp "$here/install-linux-user.sh" "$stage/t3os/root/usr/local/share/t3os/"

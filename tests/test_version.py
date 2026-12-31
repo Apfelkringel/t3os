@@ -162,6 +162,25 @@ class StampTests(unittest.TestCase):
         self.assertFalse(self.build(tree)[0]["modified"])
         self.assertTrue(stamp.is_file())
 
+    def test_a_source_download_notices_an_edited_file(self):
+        archive = subprocess.run(["git", "-C", self.clone, "archive", "--prefix=source/", "HEAD"], env=self.env,
+                                 check=True, capture_output=True).stdout
+        subprocess.run(["tar", "-xf", "-", "-C", self.tmp], input=archive, check=True)
+        tree = self.tmp / "source"
+        self.assertFalse(self.build(tree)[0]["modified"])
+        with (tree / "stick/late.sh").open("a") as file:
+            file.write("# edited\n")
+        self.assertTrue(self.build(tree)[0]["modified"])
+
+    def test_python_caches_are_no_change_and_never_reach_the_stick(self):
+        for tree in (self.unpack(), self.clone):
+            with self.subTest(tree=tree.name):
+                cache = tree / "stick/root/usr/local/lib/t3os/__pycache__"
+                cache.mkdir()
+                (cache / "a.pyc").touch()
+                self.assertFalse(self.build(tree)[0]["modified"])
+                self.assertEqual(list((tree / "stick/.cache/stage/t3os/root").rglob("*.pyc")), [])
+
     def test_finder_metadata_does_not_mark_a_release_or_clone_modified(self):
         tree = self.unpack()
         for rel in ("stick/.DS_Store", "stick/root/.DS_Store", "docs/.DS_Store"):
