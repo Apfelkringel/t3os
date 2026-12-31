@@ -29,16 +29,37 @@ media=$(basename "$media")
   "It cannot tell which drive it runs from, so it cannot be sure that it leaves that drive alone." \
   "Write the installer to a whole USB drive with stick/flash.sh, and start the PC from that one."
 
+probe_failed() {
+  stop DISK-PROBE "THE INSTALLER CANNOT CHECK ALL DISKS" \
+    "It cannot tell which disks are internal." "Restart the PC and try again."
+}
 # Internal disks: not the installer, no USB drives and no SD cards. Under 100 MB,
 # it is a floppy drive, an empty card reader or a boot area of eMMC. The best one
 # comes first: the largest SSD of 60 GB or more, because a smaller one can be a
 # cache, and then the largest disk.
-disks=$(lsblk -dbnro NAME,TYPE,SIZE,ROTA,TRAN | while read -r disk type size rota tran; do
-  [ "$type" = disk ] && [ "$disk" != "$media" ] && [ "$tran" != usb ] && [ "$size" -ge 100000000 ] || continue
-  [ "$(cat "/sys/block/$disk/device/type" 2>/dev/null)" != SD ] || continue
-  [ "$rota" = 0 ] && [ "$size" -ge 60000000000 ] && rank=1 || rank=2
-  echo "$rank $size $disk"
-done | sort -k1,1n -k2,2nr)
+internal_disks() {
+  while read -r disk type size rota tran; do
+    [ "$type" = disk ] && [ "$disk" != "$media" ] && [ "$tran" != usb ] || continue
+    case "$size" in ""|*[!0-9]*) return 1 ;; esac
+    [ "$size" -ge 100000000 ] || continue
+    case "$rota" in 0|1) ;; *) return 1 ;; esac
+    case "$disk" in
+      mmcblk*)
+        card=$(cat "/sys/block/$disk/device/type") || return 1
+        case "$card" in SD) continue ;; MMC) ;; *) return 1 ;; esac ;;
+    esac
+    if [ -z "$tran" ]; then
+      [ -e "/sys/block/$disk" ] || return 1
+      device=$(readlink -f "/sys/block/$disk") || return 1
+      case "$device" in */usb[0-9]*/*) continue ;; esac
+    fi
+    [ "$rota" = 0 ] && [ "$size" -ge 60000000000 ] && rank=1 || rank=2
+    echo "$rank $size $disk"
+  done
+}
+inventory=$(lsblk -dbnro NAME,TYPE,SIZE,ROTA,TRAN) || probe_failed
+disks=$(printf '%s\n' "$inventory" | internal_disks) || probe_failed
+disks=$(printf '%s\n' "$disks" | sort -k1,1n -k2,2nr) || probe_failed
 [ -n "$disks" ] || stop NO-DISK "NO INTERNAL DISK FOUND" \
   "The installer sees no disk in this PC that it can use. USB drives and SD cards do not count." \
   "Open the firmware setup of the PC, and set the storage mode to AHCI, not RAID or RST." \

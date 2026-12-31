@@ -22,7 +22,7 @@ findmnt() { [ "$2 $3" = "MAJ:MIN /cdrom" ] && echo "  $boot"; }
 lsblk() {
     case "$1 $2" in
         "-dno SIZE,MODEL") echo "  1T Disk" ;;
-        "-dbnro NAME,TYPE,SIZE,ROTA,TRAN") echo "$disks" ;;
+        "-dbnro NAME,TYPE,SIZE,ROTA,TRAN") echo "$disks"; return "$probe" ;;
         "-nro NAME") echo "${3#/dev/}"; if [ "$3 $layout" = "/dev/$full partitions" ]; then echo "${full}1"; fi ;;
         *) exit 2 ;;
     esac
@@ -45,7 +45,8 @@ USB_SSD = "sdd disk 2000000000000 0 usb"
 
 
 class DiskGuardTests(unittest.TestCase):
-    def install(self, *disks, flag="t3os.auto", full="", layout="partitions", boot="8:1", stick=STICK_DISK, room=""):
+    def install(self, *disks, flag="t3os.auto", full="", layout="partitions", boot="8:1", stick=STICK_DISK,
+                room="", probe=0):
         """The disk that early.sh gives to the installer, or its message when it stops."""
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp, "autoinstall.yaml")
@@ -53,6 +54,13 @@ class DiskGuardTests(unittest.TestCase):
             card = Path(tmp, "mmcblk1/device")
             card.mkdir(parents=True)
             (card / "type").write_text("SD\n")
+            emmc = Path(tmp, "mmcblk0/device")
+            emmc.mkdir(parents=True)
+            (emmc / "type").write_text("MMC\n")
+            for name, bus in (("sdd", "usb1"), ("vda", "virtio0")):
+                device = Path(tmp, "devices", bus, name)
+                device.mkdir(parents=True)
+                Path(tmp, name).symlink_to(device)
             # sysfs: 8:1 is sda1, 8:0 is sda, and 252:0 is what Ventoy puts on top of sda1.
             sda, ventoy = Path(tmp, "devices/sda"), Path(tmp, "devices/dm-0")
             for folder in (sda / "sda1", ventoy / "slaves", Path(tmp, "dev/block")):
@@ -65,7 +73,7 @@ class DiskGuardTests(unittest.TestCase):
             result = subprocess.run(
                 ["sh", "-c", PROBES + GUARD], input=f"autoinstall {flag} ---\n", text=True, capture_output=True,
                 env={"disks": "\n".join((stick, *disks)), "full": full, "layout": layout, "boot": boot,
-                     "answers": str(config), "sys": tmp, "room": room, "PATH": os.environ["PATH"]})
+                     "answers": str(config), "sys": tmp, "room": room, "probe": str(probe), "PATH": os.environ["PATH"]})
             before, after = (path.read_text() for path in (STICK / "autoinstall.yaml", config))
             if result.returncode:
                 self.assertEqual(after, before, "stopped, but the installer has a disk")
@@ -136,6 +144,19 @@ class DiskGuardTests(unittest.TestCase):
 
     def test_data_on_a_usb_drive_does_not_stop_the_install(self):
         self.assertEqual(self.install(NVME, USB_SSD, full="sdd"), "nvme0n1")
+
+    def test_a_missing_transport_checks_the_bus_before_offering_the_drive(self):
+        usb = USB_SSD.rsplit(" ", 1)[0]
+        self.assertIn("NO-DISK", self.install(usb, flag="t3os.erase"))
+        self.assertEqual(self.install(usb, "vda disk 50000000000 0", flag="t3os.erase"), "vda")
+
+    def test_incomplete_disk_inventory_never_selects_an_install_target(self):
+        for flag in ("t3os.auto", "t3os.erase"):
+            with self.subTest(flag=flag):
+                self.assertIn("DISK-PROBE", self.install(NVME, flag=flag, probe=1))
+                for disk in ("mmcblk2 disk 256000000000 0 mmc", "sdd disk 2000000000000  usb",
+                             "sdb disk ? 0 sata"):
+                    self.assertIn("DISK-PROBE", self.install(NVME, disk, flag=flag))
 
 
 class ScreenTests(unittest.TestCase):
