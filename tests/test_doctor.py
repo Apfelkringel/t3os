@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,6 +19,24 @@ _spec = importlib.util.spec_from_loader("t3os_doctor", _loader)
 doctor = importlib.util.module_from_spec(_spec)
 _loader.exec_module(doctor)
 
+
+class RunTests(unittest.TestCase):
+    def test_a_timeout_of_a_command_that_cannot_be_killed_is_only_a_timeout(self):
+        real, started = doctor.subprocess.Popen, []
+
+        def popen(*args, **more):
+            started.append(real(*args, **more))
+            self.addCleanup(started[-1].wait, timeout=3)
+            self.addCleanup(started[-1].kill)
+            return started[-1]
+
+        with mock.patch.object(doctor.os, "killpg", side_effect=PermissionError(1, "Operation not permitted")), \
+                mock.patch.object(doctor.subprocess, "Popen", popen):
+            before = time.monotonic()
+            result = doctor.run(["sleep", "20"], timeout=0.1)
+        self.assertEqual(result, (None, "", "timed out after 0.1s"))
+        self.assertLess(time.monotonic() - before, 10)
+        self.assertTrue(started[0].stdout.closed and started[0].stderr.closed)
 
 class UnlockTests(unittest.TestCase):
     def test_only_a_disk_that_asks_at_boot_fails(self):

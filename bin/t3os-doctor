@@ -19,6 +19,7 @@ the file Python 3.9 compatible (macOS system python3) and standard library only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import email.utils
 import ipaddress
 import json
@@ -111,14 +112,17 @@ def run(cmd: List[str], env: Optional[Dict[str, str]] = None,
         return proc.returncode, out, err
     except subprocess.TimeoutExpired:
         kill_group(proc)
-        proc.wait()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=1)
+        proc.stdout.close()
+        proc.stderr.close()
         return None, "", f"timed out after {timeout:g}s"
 
 
 def kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
