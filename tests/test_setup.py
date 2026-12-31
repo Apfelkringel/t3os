@@ -262,6 +262,7 @@ netplan() {
     if [ "$1" = generate ]; then
         [ "$2" = --root-dir ] && grep -q 'long enough' "$3/etc/netplan/61-t3os-wifi.yaml"
     elif [ "$1" = apply ]; then
+        [ ! -e offline ] || return 5
         # Netplan requests 0640 for root:systemd-network files, subject to the caller's umask.
         python3 -c 'import os; os.close(os.open("lan.network", os.O_CREAT | os.O_WRONLY, 0o640))'
     fi
@@ -286,6 +287,15 @@ netplan() {
             self.assertEqual(boot("long enough"), [])
             self.assertEqual(boot("short77", False), ["generate"])
             self.assertEqual(live.read_text(), good)
+            offline = Path(tmp, "offline")
+            offline.touch()
+            self.assertEqual(boot("long enough again", False), ["generate", "apply"])
+            self.assertEqual(live.read_text(), good)
+            offline.unlink()
+            # The old file is back but the failed apply may have changed the running network.
+            self.assertEqual(boot("long enough"), ["generate", "apply"])
+            self.assertEqual(boot("long enough"), [])
+            self.assertEqual(boot("long enough again"), ["generate", "apply"])
 
     def test_filtered_ping_and_prolonged_outage(self):
         script = (STICK / "root/usr/local/sbin/net-watchdog").read_text()

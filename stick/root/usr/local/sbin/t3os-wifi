@@ -16,7 +16,7 @@ done
 new=$(printf 'network:\n  version: 2\n  wifis:\n    %s:\n      dhcp4: true\n      optional: true\n' "$wifi"
   cat /etc/t3os/wifi.yaml)
 file=/etc/netplan/61-t3os-wifi.yaml
-[ "$(cat "$file" 2>/dev/null)" = "$new" ] && exit 0
+[ ! -e "$file.pending" ] && [ "$(cat "$file" 2>/dev/null)" = "$new" ] && exit 0
 umask 077
 # A typo in wifi.yaml must not replace settings that work, so check the new file by itself first.
 tmp=$(mktemp -d "${file%/*}/.wifi.XXXXXX")
@@ -25,7 +25,15 @@ mkdir -p "$tmp/etc/netplan"
 candidate="$tmp/etc/netplan/${file##*/}"
 printf '%s\n' "$new" >"$candidate"
 netplan generate --root-dir "$tmp"
+[ ! -e "$file" ] || cp -p "$file" "$tmp/previous"
+: >"$file.pending"
 mv "$candidate" "$file"
 # Let systemd-networkd read Netplan's 0640 .network files. The Wi-Fi file is already 0600.
 umask 022
-netplan apply
+if netplan apply; then
+  rm "$file.pending"
+else
+  rc=$?
+  if [ -e "$tmp/previous" ]; then mv "$tmp/previous" "$file"; else rm "$file"; fi
+  exit "$rc"
+fi
