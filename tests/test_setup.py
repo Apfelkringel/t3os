@@ -456,6 +456,24 @@ class KernelCheckTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_a_hash_sign_inside_a_value_is_no_comment(self):
+        script, stop, _ = (STICK / "build.sh").read_text().partition("# After the settings, because")
+        self.assertTrue(stop)
+        code = script.rsplit("<<'PY'\n", 1)[1].split("\nPY\n")[0]
+
+        def read(line):
+            with tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp, "build.env")
+                config.write_text(line + "\n")
+                result = subprocess.run([sys.executable, "-c", code, config], env={"HOME": tmp}, text=True, capture_output=True)
+                return result.stdout.rstrip("\n") if result.returncode == 0 else None
+
+        for line, setting in (("WIFI_PASS=secret#1234", "WIFI_PASS=secret#1234"), ("WIFI_SSID=Office#5G # don't", "WIFI_SSID=Office#5G"),
+                              ("WIFI_SSID='a #b'#c", "WIFI_SSID=a #b#c"), ("WIFI_SSID=a #b", "WIFI_SSID=a"),
+                              ("  # WIFI_SSID=don't", ""), ("", ""), ("WIFI_SSID=a b", None), ("WIFI_SSID='a", None), ('""', None)):
+            with self.subTest(line=line):
+                self.assertEqual(read(line), setting)
+
     def test_settings_are_literal_and_environment_wins(self):
         # Stop before fetching or preparing the ISO.
         script, stop, _ = (STICK / "build.sh").read_text().partition("\nfetch_iso\n")
@@ -464,8 +482,8 @@ class ConfigTests(unittest.TestCase):
         name = """Joe's "PC" #1"""
         with tempfile.TemporaryDirectory() as tmp:
             # With `bash -c`, the script takes the current folder for stick/.
-            for name in ("bin", "docs", "README.md", "UPDATING.md"):
-                Path(tmp, name).symlink_to(STICK.parent / name)
+            for item in ("bin", "docs", "README.md", "UPDATING.md"):
+                Path(tmp, item).symlink_to(STICK.parent / item)
             Path(tmp, "VERSION").write_text(f"version=0.0.1\nstage=alpha\ncommit={'a' * 40}\n")
             stick = Path(tmp, "stick")
             stick.mkdir()

@@ -196,14 +196,17 @@ pairs = [("SSH_KEYS_FILE", "GITHUB_USER"), ("T3OS_HOSTNAME", "T3OS_HOSTNAME_PREF
 other = {a: b for pair in pairs for a, b in (pair, pair[::-1])}
 with open(sys.argv[1]) as f:
     for line_no, line in enumerate(f, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        lexer = shlex.shlex(line, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
         try:
-            parts = shlex.split(line, comments=True)
+            key, sep, value = lexer.get_token().partition("=")
         except ValueError:
             sys.exit(f"build: invalid quoting on config line {line_no}")
-        if not parts:
-            continue
-        key, sep, value = parts[0].partition("=")
-        if len(parts) != 1 or not sep or key not in allowed or "\0" in value or "\n" in value:
+        tail = lexer.instream.read().lstrip()
+        if (tail and not tail.startswith("#")) or not sep or key not in allowed or "\0" in value or "\n" in value:
             sys.exit(f"build: expected a supported KEY=value on config line {line_no}")
         if key in os.environ or os.environ.get(other.get(key, "")):
             continue
