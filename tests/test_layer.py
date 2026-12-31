@@ -1,5 +1,6 @@
 """The package layer: what build.sh downloads and puts on the ISO, without a real ISO or network."""
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -314,6 +315,43 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("32 bytes", result.stderr)
         self.assertIn("ä" * 15 + "'", (self.cache / "stage/t3os/wifi.yaml").read_text())
+
+    def test_wifi_values_that_change_on_the_pc_stop_before_download(self):
+        self.release()
+        password = self.tmp / "password"
+        password.write_text('longpassw"rd#1\n')
+        config = self.tmp / "wifi.env"
+        config.write_text("WIFI_SSID='Back\\slash'\n")
+        for extra, secret, reason in (
+            ({"WIFI_SSID": r"C:\net"}, r"C:\net", "backslash"),
+            ({"WIFI_SSID": "Home\\"}, "Home\\", "backslash"),
+            ({"T3OS_CONFIG": str(config)}, r"Back\slash", "backslash"),
+            ({"WIFI_SSID": 'Sam’s "A#B'}, 'Sam’s "A#B', "comment"),
+            ({"WIFI_PASS": 'a"b#cdefgh'}, 'a"b#cdefgh', "comment"),
+            ({"WIFI_PASS": 'a"b"c#d"e#f'}, 'a"b"c#d"e#f', "comment"),
+            ({"WIFI_PASS_FILE": str(password)}, 'longpassw"rd#1', "comment"),
+        ):
+            with self.subTest(extra=extra):
+                if "WIFI_SSID" in extra or "T3OS_CONFIG" in extra:
+                    extra["WIFI_PASS"] = "goodpass1"
+                else:
+                    extra["WIFI_SSID"] = "Home"
+                result = self.build(**extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertIn("Ethernet", result.stderr)
+                self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertEqual(self.urls(), [])
+        self.assertFalse((self.tmp / "xorriso").exists())
+
+    def test_wifi_hash_inside_quotes_and_password_backslash_are_preserved(self):
+        for ssid, password in (("Sam's #1", r"pass\word1"), ('C"3"#PO', 'a"b"cd#efgh'), ('C#3"PO', 'a#b"cdefgh')):
+            with self.subTest(ssid=ssid):
+                result = self.build(T3OS_LAYER=str(self.tmp / "id.pub"), WIFI_SSID=ssid, WIFI_PASS=password)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                wifi = (self.cache / "stage/t3os/wifi.yaml").read_text()
+                self.assertIn(f"{json.dumps(ssid)}:", wifi)
+                self.assertIn(f"password: {json.dumps(password)}", wifi)
 
     def test_keep_placeholder_text_in_a_real_name(self):
         name = "Office @TIMEZONE@ @PASSWORD_HASH@"

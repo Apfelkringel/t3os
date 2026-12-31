@@ -272,13 +272,39 @@ if [[ -r $tz/zone.tab && -r $tz/tzdata.zi ]]; then
   [[ -n $known ]] || fail "there is no time zone '$zone'. Set T3OS_TIMEZONE to a name such as America/New_York"
   zone=$known
 fi
+# wpa_supplicant strips # comments outside double quotes, toggling on every " (ignoring \).
+wpa_cuts_at_hash() {
+  local rest=$1 prefix count
+  while [[ $rest == *#* ]]; do
+    prefix=${rest%%#*}
+    count=0
+    while [[ $prefix == *\"* ]]; do
+      prefix=${prefix#*\"}
+      count=$((count + 1))
+    done
+    ((count % 2 == 0)) || return 0
+    rest=${rest#*#}
+  done
+  return 1
+}
 [[ -z ${WIFI_PASS_FILE:-} ]] || WIFI_PASS=$(cat "$WIFI_PASS_FILE")
 WIFI_PASS=$(printf %s "${WIFI_PASS:-}") # match the trailing newlines removed from a file
-# The rule of netplan. With any other password, it refuses all network settings on the PC,
-# also those for Ethernet.
-if [[ -n ${WIFI_SSID:-} && -n ${WIFI_PASS:-} && ! $WIFI_PASS =~ ^[0-9A-Fa-f]{64}$ ]]; then
-  bytes=$(printf %s "$WIFI_PASS" | wc -c)
-  ((bytes >= 8 && bytes <= 63)) || fail "the Wi-Fi password must have 8 to 63 characters"
+if [[ -n ${WIFI_SSID:-} ]]; then
+  # Netplan writes ssid=P"..." without escaping backslashes, so wpa_supplicant parses them as escapes.
+  [[ $WIFI_SSID != *\\* ]] ||
+    fail 'A backslash in WIFI_SSID changes the network name on the PC. Use Ethernet for setup.'
+  if wpa_cuts_at_hash "$WIFI_SSID"; then
+    fail 'After a double quote, # in WIFI_SSID would start a comment on the PC. Use Ethernet for setup.'
+  fi
+  # The rule of netplan. With any other password, it refuses all network settings on the PC,
+  # also those for Ethernet.
+  if [[ -n ${WIFI_PASS:-} && ! $WIFI_PASS =~ ^[0-9A-Fa-f]{64}$ ]]; then
+    bytes=$(printf %s "$WIFI_PASS" | wc -c)
+    ((bytes >= 8 && bytes <= 63)) || fail "the Wi-Fi password must have 8 to 63 characters"
+    if wpa_cuts_at_hash "$WIFI_PASS"; then
+      fail 'After a double quote, # in the Wi-Fi password would start a comment on the PC. Use Ethernet for setup.'
+    fi
+  fi
 fi
 [[ -z ${TS_AUTHKEY_FILE:-} ]] || TS_AUTHKEY=$(tr -d '[:space:]' <"$TS_AUTHKEY_FILE")
 
