@@ -104,7 +104,9 @@ def parse_version(text: str) -> Optional[Release]:
 
 
 def number(version: Optional[str]) -> Tuple[int, ...]:
-    return tuple(int(n) for n in version.split(".")) if version and re.fullmatch(r"\d+(\.\d+)*", version) else ()
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){2}", version):
+        return ()
+    return tuple(int(n) for n in version.split("."))
 
 
 def newest_release() -> Optional[Release]:
@@ -213,19 +215,43 @@ def newest_copy(newest: Optional[Release]) -> Tuple[Copy, str]:
 # ----------------------------------------------------------------- this PC
 
 
+def valid_build(entry: dict) -> bool:
+    commit, stage = entry.get("commit"), entry.get("stage")
+    return bool(number(entry.get("version")) and isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)
+                and (stage is None or isinstance(stage, str) and re.fullmatch("[a-z]{0,16}", stage)))
+
+
+def valid_record(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    unknown = entry.get("version", "") is None and entry.get("commit", "") is None  # before 0.0.1
+    if not unknown and not valid_build(entry):
+        return False
+    if "pending" in entry and not isinstance(entry["pending"], list):
+        return False
+    if entry.get("kind") in ("update-started", "update-stopped", "update-declined"):
+        target = entry.get("target")
+        if not isinstance(target, dict):
+            return False
+        return bool(number(target.get("version"))) if entry["kind"] == "update-declined" else valid_build(target)
+    return True
+
+
 def history() -> Tuple[List[dict], int]:
     """The record, oldest first, and how many lines nobody can read (a power cut can leave one)."""
     lines, broken = [], 0
     try:
-        text = HISTORY.read_text(errors="replace")
-    except OSError:
+        text = HISTORY.read_bytes()
+    except FileNotFoundError:
         return [], 0
+    except OSError as error:
+        raise Stop(f"Could not read {HISTORY}: {error.strerror}") from error
     for line in text.splitlines():
         try:
-            entry = json.loads(line)
+            entry = json.loads(line.decode())
         except ValueError:
             entry = None
-        if isinstance(entry, dict):
+        if valid_record(entry):
             lines.append(entry)
         elif line.strip():
             broken += 1
@@ -243,7 +269,7 @@ def open_start(entries: List[dict]) -> Optional[dict]:
     start = None
     for entry in entries:
         kind = entry.get("kind")
-        start = entry if kind == "update-started" else None if kind in ("updated", "update-stopped") else start
+        start = entry if kind == "update-started" else None if kind in ("updated", "update-stopped", "install") else start
     return start
 
 

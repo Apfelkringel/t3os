@@ -205,6 +205,13 @@ class StampTests(unittest.TestCase):
 
 
 class TextTests(unittest.TestCase):
+    def test_a_damaged_byte_only_invalidates_its_own_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "history.jsonl")
+            line = {"version": "0.0.1", "stage": "alpha", "commit": "a" * 40, "modified": False}
+            path.write_bytes(b"\xff\n" + json.dumps(line).encode() + b"\nnull\n{}\n\xff\n")
+            self.assertEqual(release["last_line"](path), line)
+
     def test_the_last_whole_line_counts(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "history.jsonl")

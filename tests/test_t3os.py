@@ -438,6 +438,37 @@ class FeedbackTests(CommandTests):
 
 
 class UpdateTests(CommandTests):
+    def test_only_complete_records_can_change_the_installed_version(self):
+        release = load("version_text", BOX / "usr/local/lib/t3os/release")
+        tail = [None, [], {}, {"version": "0.0.2"}, {**INSTALL, "commit": 9}, {**INSTALL, "version": []},
+                {**INSTALL, "stage": []}, {**INSTALL, "kind": "update-started", "target": {}},
+                {**INSTALL, "kind": "update-declined", "target": 7}]
+        self.history.write_bytes(b'{"broken":"\xff"}\n' + ("\n".join(map(json.dumps, [INSTALL, *tail])) + "\n").encode())
+        self.assertEqual(t3os.history(), ([INSTALL], len(tail) + 1))
+        self.assertEqual(release.last_line(self.history), INSTALL)
+        self.assertEqual(doctor.version_status(self.history.read_text(errors="replace"), text(OLD))[0], doctor.OK)
+        self.publish(OLD)
+        self.assertEqual(self.run_command("update", "start", OLD.commit)[0], 1)
+
+    def test_a_read_error_is_not_an_absent_history(self):
+        with mock.patch.object(t3os, "HISTORY", self.tmp):
+            code, out = self.run_command("info")
+        self.assertEqual(code, 1)
+        self.assertIn("Could not read", out)
+        self.assertNotIn("There is no record", out)
+
+    def test_the_doctor_warns_about_an_open_update_even_when_the_release_was_withdrawn(self):
+        self.publish(NEW)
+        self.assertEqual(self.run_command("update", "start")[0], 0)
+        self.assertEqual(self.run_command("update", "declined", NEXT.version)[0], 0)
+        for latest in (text(OLD), ""):
+            result, detail = doctor.version_status(self.history.read_text(), latest)
+            self.assertEqual(result, doctor.WARN)
+            self.assertIn("unfinished update", detail)
+            self.assertIn(NEW.version, detail)
+        self.assertEqual(self.run_command("update", "stopped", "checked the copied files")[0], 0)
+        self.assertEqual(doctor.version_status(self.history.read_text(), text(OLD))[0], doctor.OK)
+
     def test_shows_the_commits_and_the_newest_instructions(self):
         self.publish(NEW)
         _, out = self.run_command("update")

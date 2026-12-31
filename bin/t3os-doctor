@@ -1046,17 +1046,40 @@ def manifest_version(box: Box) -> Result:
     if not MANIFEST.is_file():
         return SKIP, "no t3os manifest"
     _, newest, _ = run(["curl", "-fsSL", "-m", "8", RELEASES + "/latest/download/VERSION"])
-    return version_status(read(HISTORY), newest)
+    try:
+        history = HISTORY.read_text(errors="replace")
+    except FileNotFoundError:
+        history = ""
+    except OSError as error:
+        return WARN, f"cannot read the version history: {error.strerror}"
+    return version_status(history, newest)
 
 
 def version_status(history: str, newest: str) -> Result:
     """history is history.jsonl, newest is the VERSION file of the newest release."""
-    lines = []
+    lines, started = [], None
     for text in history.splitlines():
         try:
-            lines.append(json.loads(text))
+            entry = json.loads(text)
         except ValueError:  # a power cut can leave half a line
-            pass
+            continue
+        if not isinstance(entry, dict) or not {"version", "commit"} <= entry.keys():
+            continue
+        version, commit = entry["version"], entry["commit"]
+        if version is not None or commit is not None:
+            if not (isinstance(version, str) and re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){2}", version)
+                    and isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)):
+                continue
+        if entry.get("kind") == "update-started":
+            target = entry.get("target")
+            if not isinstance(target, dict) or not isinstance(target.get("version"), str):
+                continue
+            started = target["version"]
+        elif entry.get("kind") in ("updated", "update-stopped", "install"):
+            started = None
+        lines.append(entry)
+    if started:
+        return WARN, f"unfinished update to {started}. See t3os update"
     if not lines:
         return WARN, "no version: installed before 0.0.1"
 

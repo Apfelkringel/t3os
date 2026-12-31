@@ -7,16 +7,32 @@ It reads the last line of the history, so it is right after an update too. The
 console, the SSH login and build.sh all print this text.
 """
 import json
+import re
 import sys
 
 
 def last_line(path):
-    with open(path, encoding="utf-8") as file:
+    with open(path, "rb") as file:
         for line in reversed(file.read().splitlines()):
             try:
-                return json.loads(line)
+                entry = json.loads(line.decode())
             except ValueError:  # a power cut can leave half a line
                 continue
+            if not isinstance(entry, dict) or not {"version", "commit"} <= entry.keys():
+                continue
+            version, commit = entry["version"], entry["commit"]
+            if version is None and commit is None:
+                return entry
+            if not (isinstance(version, str) and re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,4}){2}", version)
+                    and isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)):
+                continue
+            if entry.get("stage") is not None and not isinstance(entry["stage"], str):
+                continue
+            if entry.get("kind") in ("update-started", "update-stopped", "update-declined"):
+                target = entry.get("target")
+                if not isinstance(target, dict) or not isinstance(target.get("version"), str):
+                    continue
+            return entry
     raise ValueError(f"no record in {path}")
 
 
