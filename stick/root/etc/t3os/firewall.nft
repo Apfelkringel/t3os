@@ -29,6 +29,11 @@ table inet t3os {
     meta l4proto udp ct original proto-dst @public_udp accept
     counter reject with icmpx admin-prohibited
   }
-  chain input { type filter hook input priority filter; policy accept; jump guard; }
+  chain input {
+    type filter hook input priority filter; policy accept;
+    # A guest on a local bridge asks the host for its first address.
+    meta iifkind "bridge" ip saddr 0.0.0.0 ip daddr 255.255.255.255 udp sport 68 udp dport 67 accept
+    jump guard
+  }
   chain forward { type filter hook forward priority filter; policy accept; jump guard; } # containers
 }

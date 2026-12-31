@@ -69,6 +69,50 @@ def can_isolate() -> bool:
 
 @unittest.skipUnless(can_isolate(), "needs Linux with nftables and user namespaces")
 class FirewallTests(unittest.TestCase):
+    def test_only_a_local_bridge_passes_the_first_dhcp_request(self):
+        script = r'''
+set -eu
+nft -f "$1"
+unshare -n sleep 30 & pid=$!
+until [[ $(readlink /proc/$pid/ns/net) != "$(readlink /proc/$$/ns/net)" ]]; do sleep 0.02; done
+ip link add cable type veth peer name eth0 netns "$pid"
+ip link set cable up
+device=cable
+if [[ $2 == bridge ]]; then
+  ip link add br0 type bridge
+  ip link set cable master br0
+  ip link set br0 up
+  device=br0
+fi
+ip addr add 198.51.100.1/24 dev "$device"
+nsenter -t "$pid" -n ip link set eth0 up
+nsenter -t "$pid" -n ip route add 255.255.255.255 dev eth0
+python3 - "$pid" <<'PY'
+import socket, subprocess, sys
+server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+server.settimeout(2)
+server.bind(("", 67))
+subprocess.run(["nsenter", "-t", sys.argv[1], "-n", sys.executable, "-c", """
+import socket
+client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+client.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+client.bind(("", 68))
+client.sendto(b"DISCOVER", ("255.255.255.255", 67))
+"""], check=True)
+try:
+    data, addr = server.recvfrom(512)
+    print(data.decode(), *addr)
+except socket.timeout:
+    print("blocked")
+PY
+'''
+        for link, expected in (("bridge", "DISCOVER 0.0.0.0 68"), ("direct", "blocked")):
+            with self.subTest(link=link):
+                run = subprocess.run(ISOLATED + ["bash", "-c", script, "bash", str(RULES), link],
+                                     capture_output=True, text=True, timeout=20)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stdout.strip(), expected)
+
     def test_strangers_reach_only_ssh(self):
         # The first two addresses of each private network in the rules, so none is forgotten.
         sets = re.findall(r"set private[46] \{.*?elements = \{(.*?)\}", RULES.read_text())
