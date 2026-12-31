@@ -357,6 +357,7 @@ class Spaces:
         self.waiting: dict[int, threading.Event] = {}  # n -> ends the wait. The oldest is first
 
     def create(self, label: str, key: str = "") -> int:
+        label = "".join(c if c.isprintable() else " " for c in label.encode(errors="replace").decode())
         with self.lock:
             n = next((n for n in self.free if not taken(n)), None)
             if n is None:

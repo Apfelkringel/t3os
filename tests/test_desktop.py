@@ -312,6 +312,11 @@ class SpaceDaemonTests(unittest.TestCase):
         with mock.patch.object(self.space, "DIR", str(self.home / "link")), self.assertRaises(SystemExit):
             self.space.own_dir()
 
+    def test_any_folder_name_gives_a_label_that_can_be_printed(self):
+        spaces = self.space.Spaces()
+        n = spaces.create("Claude · M\udcfcller\x1b[31m\nä")
+        self.assertEqual(spaces.live[n], "Claude · M?ller [31m ä")
+
     def test_a_screen_that_fails_to_start_frees_its_number(self):
         spaces = self.space.Spaces()
         self.mocks["in_space"].side_effect = [None, OSError("systemd is busy")] * (self.space.MAX + 1)
