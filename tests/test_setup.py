@@ -395,6 +395,27 @@ systemctl() { [ "$1" = -q ] || echo "$*"; }
 
 
 class HardwareWatchdogTests(unittest.TestCase):
+    def test_cpu_service_reports_a_failed_core_but_sets_the_others(self):
+        unit = (STICK / "root/etc/systemd/system/cpu-performance.service").read_text()
+        command = re.search(r"^ExecStart=/bin/sh -c '(.*)'$", unit, re.M).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = [Path(tmp, f"cpu{i}/cpufreq/scaling_governor") for i in range(2)]
+            for f in files:
+                f.parent.mkdir(parents=True)
+            for broken in (None, 0, 1):
+                for i, f in enumerate(files):
+                    if f.is_dir():
+                        f.rmdir()
+                    f.unlink(missing_ok=True)
+                    if broken == i:
+                        f.mkdir()
+                    else:
+                        f.write_text("powersave")
+                result = subprocess.run(["sh", "-c", command.replace("/sys/devices/system/cpu", ".")],
+                                        cwd=tmp, capture_output=True)
+                self.assertEqual(result.returncode == 0, broken is None, result.stderr)
+                self.assertTrue(all(f.read_text() == "performance\n" for f in files if f.is_file()))
+
     def test_a_watchdog_that_restarts_the_pc_is_not_loaded_again(self):
         unit = (STICK / "root/etc/systemd/system/hw-watchdog-load.service").read_text()
         with tempfile.TemporaryDirectory() as tmp:
