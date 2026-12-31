@@ -292,6 +292,7 @@ class SpaceDaemonTests(unittest.TestCase):
                                     HOME=tmp.name, sweep=mock.DEFAULT, in_space=mock.DEFAULT, subprocess=mock.DEFAULT,
                                     time=mock.DEFAULT, keep_awake=mock.DEFAULT, on_display=mock.DEFAULT)
         self.mocks = mocks.start()
+        self.space.x_runs = mock.Mock(return_value=True)
         self.mocks["on_display"].return_value = {}
         self.mocks["subprocess"].run.return_value = mock.Mock(stdout="", returncode=0)
         self.mocks["subprocess"].TimeoutExpired = subprocess.TimeoutExpired
@@ -318,6 +319,77 @@ class SpaceDaemonTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "busy"):
                 spaces.create("Claude", "session")
         self.assertEqual(spaces.live, {})
+
+    def test_an_unresponsive_screen_never_gets_a_session(self):
+        self.only(1)
+        spaces = self.space.Spaces()
+        self.space.x_runs.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "did not start"):
+            spaces.create("Claude", "session")
+        self.assertEqual(spaces.live, {})
+        self.assertFalse((self.by_key / "session").exists())
+        self.assertEqual([call.args[1] for call in self.mocks["in_space"].call_args_list], ["Xvnc"])
+        self.space.x_runs.return_value = True
+        self.assertEqual(spaces.create("Codex"), 1)
+
+    def test_a_vnc_port_and_a_stale_socket_are_not_a_screen(self):
+        space = load_space()
+        space.x_socket = self.space.x_socket
+        space.listens = lambda n: True
+        with socket.socket(socket.AF_UNIX) as x:
+            x.bind(space.x_socket(1))
+            self.assertFalse(space.x_runs(1))
+            x.listen()
+            self.assertTrue(space.x_runs(1))
+        self.assertFalse(space.x_runs(1))
+
+    def test_a_failed_stop_keeps_the_profile_and_the_number_in_use(self):
+        self.only(1)
+        spaces = self.space.Spaces()
+        n = spaces.create("Claude", "session")
+        profile = self.home / ".cache/t3os/spaces/1/chrome/Default/Preferences"
+        with socket.socket(socket.AF_UNIX) as x:
+            x.bind(self.space.x_socket(n))
+            x.listen()
+            self.mocks["subprocess"].run.return_value.returncode = 1
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                spaces.destroy(n)
+            self.assertTrue(profile.exists())
+            self.assertTrue(Path(self.space.x_socket(n)).is_socket())
+            self.assertNotIn(n, spaces.free)
+            self.assertFalse((self.by_key / "session").exists())
+        self.mocks["subprocess"].run.return_value.returncode = 0
+        spaces.destroy(n)
+        self.assertFalse(profile.exists())
+        self.assertEqual(spaces.create("Codex"), n)
+
+    def test_a_screen_can_remove_its_socket_while_it_stops(self):
+        self.only(1)
+        spaces = self.space.Spaces()
+        n = spaces.create("Claude")
+        path = self.space.x_socket(n)
+        with socket.socket(socket.AF_UNIX) as x:
+            x.bind(path)
+        unlink = os.remove
+
+        def race(file):
+            if file == path and os.path.exists(path):
+                unlink(path)
+            unlink(file)
+
+        with mock.patch.object(os, "remove", side_effect=race):
+            spaces.destroy(n)
+            self.assertEqual(spaces.create("Codex"), n)
+
+    def test_a_failed_cleanup_on_daemon_start_keeps_the_profiles(self):
+        profile = self.home / ".cache/t3os/spaces/1/chrome"
+        profile.mkdir(parents=True)
+        self.mocks["subprocess"].run.return_value.returncode = 1
+        with mock.patch.object(self.space, "Server"), mock.patch.object(os, "chmod"), \
+                mock.patch.object(self.space.SPACES, "keep_shared"), \
+                self.assertRaisesRegex(RuntimeError, "stop"):
+            self.space.daemon()
+        self.assertTrue(profile.exists())
 
     def test_the_socket_file_of_a_killed_x_server_does_not_block_its_number(self):
         self.only(1)
@@ -832,6 +904,7 @@ class SpaceDaemonTests(unittest.TestCase):
                 if missing:
                     raise FileNotFoundError("tailscale")
                 raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return subprocess.CompletedProcess(cmd, 0)
 
         self.mocks["subprocess"].run.side_effect = run
         spaces = self.space.Spaces()

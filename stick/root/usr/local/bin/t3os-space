@@ -282,8 +282,22 @@ def listens(n: int) -> bool:
 
 
 def x_runs(n: int) -> bool:
-    """The X server of screen n runs. desktop_mcp.py also needs its socket file."""
-    return listens(n) and os.path.exists(x_socket(n))
+    """The VNC port is open and X accepts connections."""
+    if not listens(n):
+        return False
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(0.1)
+        try:
+            probe.connect(x_socket(n))
+        except OSError:
+            return False
+    return True
+
+
+def stop_slices(number: str) -> None:
+    unit = f"t3os-space-{number}.slice"
+    if subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True).returncode:
+        raise RuntimeError(f"Could not stop {unit}. Keeping the screen profiles.")
 
 
 def x_file_blocks(path: str) -> bool:
@@ -347,12 +361,13 @@ class Spaces:
             if n is None:
                 raise RuntimeError(f"all {MAX} spaces are in use")
             del self.free[n]
-            self.live[n] = label
         try:
             self.start(n, key)
         except Exception:
             self.destroy(n)  # stops what did start, and frees the number
             raise
+        with self.lock:
+            self.live[n] = label
         self.changed.set()
         return n
 
@@ -375,9 +390,11 @@ class Spaces:
                  "-desktop", f"{os.uname().nodename} space {n}",
                  *(["-rendernode", gpu[0]] if gpu else []), options=(f"--unit={x_unit}",))
         for _ in range(100):
-            if os.path.exists(x_socket(n)):
+            if x_runs(n):
                 break
             time.sleep(0.1)
+        else:
+            raise RuntimeError(f"Screen {display(n)} did not start")
         threading.Thread(target=keep_awake, args=(port(n),), daemon=True).start()
         # systemd stops units in the reverse order. Without this, the X server can go first, and
         # then these two fail.
@@ -463,10 +480,8 @@ class Spaces:
                     os.remove(f.name)
         # Before the X server and before n is free, so a new space never gets them.
         sweep(n, key)
-        subprocess.run(["systemctl", "--user", "stop", f"t3os-space-{n}.slice"], capture_output=True)
+        stop_slices(str(n))
         shutil.rmtree(f"{HOME}/.cache/t3os/spaces/{n}", ignore_errors=True)
-        if os.path.exists(x_socket(n)):
-            os.remove(x_socket(n))
         with self.lock:
             self.live.pop(n, None)
             self.free[n] = None  # last in line, because a script can still have this DISPLAY
@@ -577,7 +592,7 @@ def daemon() -> None:
         if old:  # a power cut can leave an empty file
             sweep(int(old[1]), os.path.basename(path).partition(".")[0])
         os.remove(path)
-    subprocess.run(["systemctl", "--user", "stop", "t3os-space-*.slice"], capture_output=True)
+    stop_slices("*")
     shutil.rmtree(f"{HOME}/.cache/t3os/spaces", ignore_errors=True)  # their Chrome profiles
     if os.path.exists(SOCK):
         os.remove(SOCK)
