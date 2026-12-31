@@ -231,8 +231,11 @@ class Box:
 
     def fs(self, path: str) -> Tuple[str, str]:
         """(fstype, mountpoint) that holds path."""
-        _, out, _ = run(["findmnt", "-no", "FSTYPE,TARGET", "--target", path])
-        parts = out.split()
+        rc, out, _ = run(["findmnt", "-no", "FSTYPE,TARGET", "--target", path])
+        if rc != 0:
+            return "?", "?"
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        parts = lines[-1].split(None, 1) if lines else []
         return (parts[0], parts[1]) if len(parts) == 2 else ("?", "?")
 
 
@@ -1195,6 +1198,8 @@ def limits_disk(box: Box) -> Result:
 @check("limits", "tmp", linux_only=True)
 def limits_tmp(box: Box) -> Result:
     fs, _ = box.fs("/tmp")
+    if fs == "?":
+        return WARN, "cannot read /tmp filesystem"
     if fs == "tmpfs":
         return WARN, f"/tmp is tmpfs ({gb(shutil.disk_usage('/tmp').total)} of RAM): agents fill it"
     return OK, fs

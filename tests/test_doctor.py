@@ -335,6 +335,18 @@ class DiskMountTests(unittest.TestCase):
                     self.assertEqual(doctor.limits_disk(box)[0], expected)
 
 
+    def test_failed_filesystem_query_for_tmp_warns_instead_of_ok(self):
+        box = object.__new__(doctor.Box)
+        box.linux = True
+        for reply in ((1, "", "findmnt failed"), (None, "", "missing"), (0, "", ""), (1, "ext4 /tmp\n", "err")):
+            with self.subTest(reply=reply), mock.patch.object(doctor, "run", return_value=reply):
+                status, detail = doctor.limits_tmp(box)
+                self.assertEqual(status, doctor.WARN)
+                self.assertNotEqual(detail, "?")
+        with mock.patch.object(doctor, "run", return_value=(0, "ext4 /tmp\n", "")):
+            self.assertEqual(doctor.limits_tmp(box), (doctor.OK, "ext4"))
+
+
 class GitPackTests(unittest.TestCase):
     def test_a_pack_renamed_during_the_scan_does_not_hide_other_packs(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "CODE_ROOTS", ("code",)):
