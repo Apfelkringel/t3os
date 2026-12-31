@@ -829,6 +829,26 @@ class ParserTests(unittest.TestCase):
                 ("no answer after 75s", "no answer after 75s")):
             self.assertEqual(doctor.mask({"name": "agents", "error": error, "checks": {}}, 1)["error"], expected)
 
+    def test_the_names_in_an_ssh_error(self):
+        def error(name, text):
+            return doctor.mask({"name": name, "error": text, "checks": {}}, 1)["error"]
+        for text, expected in (
+                ("Host key for secret-pc.corp.example has changed and you have requested strict checking.",
+                 "Host key for box1 has changed and you have requested strict checking."),
+                ("Host key for [secret-pc.corp.example]:2222 has changed", "Host key for box1 has changed"),
+                ("The authenticity of host 'secret-pc.corp.example (192.0.2.7)' can't be established.",
+                 "The authenticity of host 'box1 (IP)' can't be established."),
+                ("No ED25519 host key is known for secret-pc.corp.example and you have requested strict checking.",
+                 "No ED25519 host key is known for box1 and you have requested strict checking."),
+                ("Offending ED25519 key in /home/octocat/.ssh/known_hosts:12", "Offending ED25519 key in ~/.ssh/known_hosts:12"),
+                ("Offending key for secret-pc in /etc/hosts:1", "Offending key for box1 in /etc/hosts:1"),
+                ("Connection closed by secret-pc port 22", "Connection closed by box1 port 22"),
+                ("kex_exchange_identification: Connection closed by remote host",
+                 "kex_exchange_identification: Connection closed by remote host")):
+            self.assertEqual(error("agents", text), expected)
+        self.assertEqual(error("octocat@mybox.corp.example", "Invalid user octocat on mybox"), "Invalid user USER on box1")
+        self.assertEqual(error("octocat@192.0.2.7", "192 of 198.51.100.7"), "192 of IP")
+
     def test_no_part_of_a_dotted_host_name_is_left(self):
         # The order of a set changes with the hash seed, so one run can pass by luck.
         code = """if True:

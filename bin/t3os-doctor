@@ -1629,12 +1629,16 @@ def masker(box: str, names, user: str, private=()) -> Callable[[str], str]:
 def mask(host: dict, number: int) -> dict:
     """A result for a public bug report: no host, user, tailnet, address or key."""
     box = f"box{number}"
-    names = {host["name"].rpartition("@")[2], host.get("hostname", ""), host.get("hostname", "").split(".")[0]}
-    clean = masker(box, names, host.get("user", ""))
+    target_user, _, target = host["name"].rpartition("@")
+    names = {name for full in (target, host.get("hostname", "")) for name in (full, full.split(".")[0])
+             if not name.isdigit()}  # the first part of an IP address
+    clean = masker(box, names, host.get("user") or target_user)
     safe = {"name": box, "os": host.get("os", "")}
     if "error" in host:
         # With an alias from ~/.ssh/config, ssh names the real host in its error.
-        safe["error"] = clean(re.sub(r"(resolve hostname|connect to host) \S+?(?=:? |$)", rf"\1 {box}", host["error"]))
+        before = (r"resolve hostname|connect to host|host key (?:is known )?for|authenticity of host|offending key for|connection to"
+                  r"|connection (?:closed|reset) by(?! remote host)|negotiate with|timeout, server")
+        safe["error"] = clean(re.sub(rf"(?i)({before}) ('?)[^\s']+?(?=:? |'|$)", rf"\1 \2{box}", host["error"]))
     safe["checks"] = {k: {"status": c["status"], "detail": clean(c["detail"])} for k, c in host["checks"].items()}
     return safe
 
