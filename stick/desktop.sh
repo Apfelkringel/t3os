@@ -112,29 +112,58 @@ r 'bash -lc "claude mcp remove --scope user desktop >/dev/null 2>&1; claude mcp 
 # desktop calls failed. The tools only touch the session's own screen, so
 # approve them without asking.
 r 'python3 -' <<'PY'
-import re, sys, tomllib
+import json, os, re, tempfile, tomllib
 from pathlib import Path
-p = Path.home() / ".codex/config.toml"
+
+p = (Path.home() / ".codex/config.toml").resolve()
 p.parent.mkdir(exist_ok=True)
-old = p.read_text() if p.exists() else ""
-s = old.rstrip("\n") + "\n"
-# TOML also reads [mcp_servers . "desktop"] as this table. Write the plain name, which the doctor looks for too.
-s = re.sub(r"""^([ \t]*)\[[ \t]*(["']?)mcp_servers\2[ \t]*\.[ \t]*(["']?)desktop\3[ \t]*\]""", r"\1[mcp_servers.desktop]", s, flags=re.M)
-# The header can have spaces before it and a comment after it. A second table makes the file unreadable for Codex.
-header = re.compile(r"^[ \t]*\[mcp_servers\.desktop\][ \t]*(#.*)?\n", re.M)
+
+def read():
+    try:
+        return p.read_bytes()
+    except FileNotFoundError:
+        return None
+
+old = read()
+s = (old or b"").decode().replace("\r\n", "\n").rstrip("\n") + "\n"
+want = tomllib.loads(s)
+desktop = want.setdefault("mcp_servers", {}).setdefault("desktop", {})
+before = set(desktop)
+python = "/usr/bin/python3"
+previous = "/opt/t3os/desktop-mcp/bin/python"
+migrate = desktop.get("command") == previous
+if "url" not in desktop and desktop.get("command", python) in (previous, python):
+    desktop["command"] = python
+    desktop.setdefault("args", ["/usr/local/lib/t3os/desktop_mcp.py"])
+desktop.setdefault("default_tools_approval_mode", "approve")
+
+header = re.compile(r"""^([ \t]*)\[[ \t]*(["']?)mcp_servers\2[ \t]*\.[ \t]*(["']?)desktop\3[ \t]*\]([ \t]*(?:#.*)?\n)""", re.M)
 if not header.search(s):
-    s += '\n[mcp_servers.desktop]\ncommand = "/usr/bin/python3"\nargs = ["/usr/local/lib/t3os/desktop_mcp.py"]\n'
-s = re.sub(r'^([ \t]*)command = "/opt/t3os/desktop-mcp/bin/python"', r'\1command = "/usr/bin/python3"', s, flags=re.M)
-if "default_tools_approval_mode" not in tomllib.loads(s)["mcp_servers"]["desktop"]:
-    s = header.sub(lambda found: found[0] + 'default_tools_approval_mode = "approve"\n', s, count=1)
-def split(text):
-    config = tomllib.loads(text)
-    servers = config.pop("mcp_servers", {})
-    return servers.pop("desktop", {}), servers, config
-# A header in a long text can mislead the lines above. So save only if no other setting changed.
-if split(s)[1:] != split(old)[1:] or "default_tools_approval_mode" not in split(s)[0]:
-    sys.exit(f'{p} is unusual, so it stays as it is. Add default_tools_approval_mode = "approve" to its desktop server')
-p.write_text(s)
+    s += "\n[mcp_servers.desktop]\n"
+s = header.sub(r"\1[mcp_servers.desktop]\4", s)
+at = header.search(s).end()
+body = s[at:]
+if migrate:
+    command = rf"""^([ \t]*)(?:command|"command"|'command')[ \t]*=[ \t]*(["']){re.escape(previous)}\2"""
+    body = re.sub(command, rf'\1command = "{python}"', body, count=1, flags=re.M)
+added = "".join(f"{key} = {json.dumps(value)}\n" for key, value in desktop.items() if key not in before)
+s = s[:at] + added + body
+# A header or command in a long string can look like the one we want.
+if tomllib.loads(s) != want:
+    raise SystemExit(f"Cannot safely change the desktop table in {p}. The file stays as it is.")
+data = s.replace("\n", "\r\n").encode() if b"\r\n" in (old or b"") else s.encode()
+if data != old:
+    tmp = tempfile.NamedTemporaryFile(dir=p.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if read() != old:
+            raise SystemExit(f"{p} changed during setup. Run desktop.sh again.")
+        os.replace(tmp.name, p)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 PY
 
 # Linux keeps new files in memory for up to 30 seconds. Without this, a pulled plug right

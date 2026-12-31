@@ -664,6 +664,63 @@ sed 1d "answer$n"
 
 
 class DesktopTests(unittest.TestCase):
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
+    def test_codex_setup_keeps_edits_and_survives_a_full_disk(self):
+        setup = (STICK / "desktop.sh").read_text()
+        writer = setup.split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        edit = r'''
+from pathlib import Path
+def concurrent(read):
+    def first(p, *args, **kwargs):
+        text = read(p, *args, **kwargs)
+        if p.name == "config.toml" and not Path("saved").exists():
+            p.write_text('model = "new"\n')
+            Path("saved").touch()
+        return text
+    return first
+Path.read_text = concurrent(Path.read_text)
+Path.read_bytes = concurrent(Path.read_bytes)
+'''
+        full = """
+import resource, signal
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
+"""
+        old = 'model = "old"\n' + "# existing settings\n" * 20
+        for prefix, saved in ((edit, 'model = "new"\n'), (full, old)):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as home:
+                config = Path(home) / ".codex/config.toml"
+                config.parent.mkdir()
+                config.write_text(old)
+                done = subprocess.run([sys.executable, "-B", "-c", prefix + writer], cwd=home, env={"HOME": home},
+                                      capture_output=True, text=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(config.read_text(), saved)
+                self.assertEqual(list(config.parent.iterdir()), [config])
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
+    def test_an_empty_or_old_desktop_table_gets_a_working_command(self):
+        import tomllib
+        setup = (STICK / "desktop.sh").read_text()
+        writer = setup.split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        old = "/opt/t3os/desktop-mcp/bin/python"
+        for body in ("", f"command='{old}'\n", f'"command" = "{old}" # keep\n',
+                     'command = "/usr/bin/python3"\n', 'url = "https://example.test/"\n', 'command = "custom"\n'):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as home:
+                config = Path(home) / ".codex/config.toml"
+                config.parent.mkdir()
+                config.write_text(f'[mcp_servers.other]\ncommand = "{old}"\n[mcp_servers.desktop]\n' + body)
+                subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
+                servers = tomllib.loads(config.read_text())["mcp_servers"]
+                self.assertEqual(servers["other"]["command"], old)
+                entry = servers["desktop"]
+                self.assertEqual(entry.pop("default_tools_approval_mode"), "approve")
+                if "url" in body or "custom" in body:
+                    self.assertEqual(entry, tomllib.loads(body))
+                else:
+                    self.assertEqual(entry, {"command": "/usr/bin/python3",
+                                             "args": ["/usr/local/lib/t3os/desktop_mcp.py"]})
+
     def test_failed_screen_probe_never_permits_restart(self):
         # Stop at the first file transfer. Only run the remote idle check.
         mocks = r"""
