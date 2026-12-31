@@ -319,6 +319,8 @@ def compare(now: dict, newest: Optional[Release]) -> str:
     if now.get("commit") == newest.commit:
         return f"Newest release: {newest}. This PC runs it."
     if mine == number(newest.version):
+        if now.get("fork"):
+            return f"Newest release: {newest}. This PC runs a fork of that version."
         return f"Newest release: {newest}. This PC has the same version from another commit."
     return f"Newest release: {newest}. See what changed: t3os update"
 
@@ -734,6 +736,29 @@ def agent() -> str:
     return next((name for key, name in names.items() if os.environ.get(key)), "unknown")
 
 
+def fork_target(now: dict, newest: Release, reviewed: Optional[str]) -> Release:
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], check=True, capture_output=True, text=True, timeout=15).stdout.rstrip("\n")
+
+    problem = "Run t3os update in the reviewed checkout of the fork. Nothing was recorded."
+    if not reviewed or not re.fullmatch("[0-9a-f]{40}", reviewed) or not now.get("commit"):
+        raise Stop(problem)
+    try:
+        if (git("rev-parse", "--show-prefix") or git("rev-parse", "HEAD") != reviewed
+                or git("rev-parse", "refs/remotes/origin/edition") != reviewed
+                or git("status", "--porcelain") or reviewed == newest.commit):
+            raise Stop(problem)
+        git("merge-base", "--is-ancestor", now["commit"], reviewed)
+        git("merge-base", "--is-ancestor", newest.commit, reviewed)
+        git("cat-file", "-e", f"{reviewed}:bin/fork-sync")
+        version = git("show", f"{reviewed}:VERSION").replace("$Format:%H$", newest.commit)
+        if parse_version(version) != newest:
+            raise Stop(problem)
+    except (OSError, UnicodeError, subprocess.SubprocessError) as error:
+        raise Stop(problem) from error
+    return newest._replace(commit=reviewed)
+
+
 def update(args: argparse.Namespace) -> None:
     entries, _ = history()
     if args.notice:
@@ -752,6 +777,8 @@ def update(args: argparse.Namespace) -> None:
     now, start = entries[-1], open_start(entries)
     line = {"time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": "",
             **{key: now.get(key) for key in ("version", "stage", "commit", "modified")}}
+    if now.get("fork"):
+        line["fork"] = True
     if args.action == "declined":
         if not number(args.text):
             raise Stop("Name the release that your user does not want: t3os update declined <version>")
@@ -760,6 +787,8 @@ def update(args: argparse.Namespace) -> None:
         newest = newest_release()
         if not newest:
             raise Stop("GitHub did not answer, so there is no release to update to. Nothing was recorded.")
+        if now.get("fork"):
+            newest = fork_target(now, newest, args.text)
         if args.text is not None and args.text != newest.commit:
             raise Stop(f"The newest release is {newest.version} ({newest.commit}). Its commit differs from NEW. "
                        "Nothing was recorded. Run t3os update again and review the changes.")
@@ -823,6 +852,17 @@ def show_update(entries: List[dict]) -> None:
         print(f"UNFINISHED UPDATE to {label(entry.get('target') or {})}, started {entry.get('time')} by {entry.get('by')}.")
     if tried:  # without the reason of a stop: it can have private text, and people post this output
         print(f"Files from it can be on this PC. The end of {HISTORY} says what was done.")
+    if now.get("fork"):
+        if newest:
+            prune_guides(newest, keep_older=True)
+        print(f"""
+This PC runs a fork. Keep its changes when updating.
+OLD={now.get('commit') or 'unknown'}
+In a full clone of the fork, fetch origin and review origin/edition.
+Run bin/fork-sync --check there. If a new base is available, follow
+Maintaining the fork in README.md before updating this PC.
+Use the tested edition and its UPDATING.md. Get your user's yes first.""")
+        return
     if newest and ((newest.commit == now.get("commit") and not start)
                    or number(newest.version) < number(now.get("version"))):
         # A release can have been withdrawn even when there is nothing to install.
@@ -917,7 +957,7 @@ def notice(entries: List[dict]) -> None:
     elif number(now.get("version")) < number(version) and version not in declined:
         print(f"{test_note()}t3os {version} is out, and this PC runs {label(now)}. Tell your user in one line. {then} "
               "Update only after they say yes. Details: t3os update")
-    elif newest and version == now.get("version") and version not in declined and newest[2] != now.get("commit"):
+    elif newest and not now.get("fork") and version == now.get("version") and version not in declined and newest[2] != now.get("commit"):
         print(f"{test_note()}t3os {version} has the same version as this PC but a different commit. "
               f"Check local changes with t3os update. {then}")
 

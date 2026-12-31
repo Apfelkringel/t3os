@@ -509,6 +509,77 @@ class FeedbackTests(CommandTests):
 
 
 class UpdateTests(CommandTests):
+    def test_a_fork_announces_a_new_base_but_does_not_offer_to_replace_itself(self):
+        self.history.write_text(json.dumps({**INSTALL, "fork": True}) + "\n")
+        self.publish(OLD._replace(commit="f" * 40))
+        self.assertEqual(self.notice(), "")
+        self.assertIn("fork", self.run_command("info")[1])
+        self.publish(NEW)
+        self.assertIn("0.0.2 is out", self.notice(days=1))
+        code, out = self.run_command("update")
+        self.assertEqual(code, 0, out)
+        self.assertIn("bin/fork-sync", out)
+        self.assertIn(OLD.commit, out)
+        self.assertNotIn("git clone", out)
+        self.assertNotIn("steps from 0.0.2", out)
+        for args in ([], [NEW.commit]):
+            self.assertEqual(self.run_command("update", "start", *args)[0], 1)
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_the_fork_records_only_the_reviewed_build_with_both_histories(self):
+        repo = self.tmp / "fork"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=tester", "-c", "user.email=tester@example.invalid", *args],
+                                  cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+        def commit(name):
+            git("add", "-A")
+            git("commit", "-qm", name)
+            return git("rev-parse", "HEAD")
+
+        git("init", "-q", "-b", "main")
+        version = repo / "VERSION"
+        version.write_text(text(OLD).replace(OLD.commit, "$Format:%H$"))
+        base = commit("base")
+        git("switch", "-qc", "edition")
+        (repo / "bin").mkdir()
+        (repo / "bin/fork-sync").touch()
+        installed = commit("fork")
+        self.history.write_text(json.dumps({**INSTALL, "fork": True, "commit": installed}) + "\n")
+        git("switch", "-q", "main")
+        version.write_text(text(NEW).replace(NEW.commit, "$Format:%H$"))
+        upstream = commit("release")
+        self.publish(NEW._replace(commit=upstream))
+        previous = os.getcwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(repo)
+        git("update-ref", "refs/remotes/origin/edition", upstream)
+        self.assertEqual(self.run_command("update", "start", upstream)[0], 1)
+        git("switch", "-q", "edition")
+        (repo / "change").touch()
+        old_base = commit("another local change")
+        git("update-ref", "refs/remotes/origin/edition", old_base)
+        self.assertEqual(self.run_command("update", "start", old_base)[0], 1)
+        git("merge", "-qm", "merge release", upstream)
+        new = git("rev-parse", "HEAD")
+        self.assertEqual(self.run_command("update", "start", new)[0], 1)
+        git("update-ref", "refs/remotes/origin/edition", new)
+        version.write_text("changed")
+        self.assertEqual(self.run_command("update", "start", new)[0], 1)
+        git("restore", "VERSION")
+        self.assertEqual(self.run_command("update", "start", base)[0], 1)
+        self.assertEqual(len(self.lines()), 1)
+        code, out = self.run_command("update", "start", new)
+        self.assertEqual(code, 0, out)
+        self.assertIn("UNFINISHED UPDATE", self.run_command("update")[1])
+        self.assertEqual(self.lines()[-1]["target"]["commit"], new)
+        self.assertEqual(self.run_command("update", "done", stdin='{"applied":["files"]}')[0], 0)
+        self.assertEqual(self.lines()[-1]["commit"], new)
+        self.assertEqual(self.notice(days=2), "")
+        self.assertIn("bin/fork-sync", self.run_command("update")[1])
+
     def test_incomplete_reports_do_not_close_an_update(self):
         self.publish(NEW)
         self.assertEqual(self.run_command("update", "start")[0], 0)

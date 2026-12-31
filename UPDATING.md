@@ -1,11 +1,12 @@
 # Update t3os on this PC
 
-This is for the agent that updates an installed PC. `t3os update` prints it, from the
-newest release. There is no update script. The release notes and the Git diff say what
-changed, and you decide how it fits this PC.
+This is for the agent that updates an installed PC. There is no update script.
+The release notes and the Git diff say what changed, and you decide how it fits this PC.
 
-`t3os update` also prints the commit that this PC runs (OLD), the commit of the newest
-release (NEW), and the commands that put both in a Git checkout.
+`t3os update` prints the commit that this PC runs (OLD). On a fork, use a full
+clone with the trusted fork as `origin`. Fetch it with `git fetch origin`.
+NEW is the tested commit from `git rev-parse refs/remotes/origin/edition`.
+If it equals OLD, check for unfinished updates before you stop.
 
 ## 1. Before you change anything
 
@@ -19,12 +20,14 @@ release (NEW), and the commands that put both in a Git checkout.
   end, ask the user if another agent still works on it. If so, wait until it is done, and
   start again here. Then continue: a file that already matches NEW is done. Trust the order
   of the history, not its times.
-- **Check the checkout.** The commit of the release tag must be NEW. If it is not, stop
-  and tell the user. If it is, run `git checkout --no-overwrite-ignore --detach <NEW>` in the
+- **Check the checkout.** Run `git checkout --no-overwrite-ignore --detach <NEW>` in a clean
   checkout. Until then, its files are those of the last update, or of `main` in a new clone.
   If the command fails, stop and tell the user. After it, `git rev-parse HEAD` must print NEW,
   and `git status --porcelain` must print nothing. If it prints a file, somebody changed the
-  checkout: stop and tell the user.
+  checkout: stop and tell the user. Run `bin/fork-sync --check` from the root of
+  the checkout. If it fails or finds a new release, stop and follow
+  [Maintaining the fork](README.md#maintaining-the-fork). Continue only once
+  the tested edition includes the latest release and OLD.
 - **Read.** In `CHANGELOG.md`, read each release after the one on this PC, oldest first.
   Then read `git diff OLD NEW -- stick bin`. For each unfinished update, read
   `git diff TRIED NEW -- stick bin` too. TRIED is the `target.commit` of its start.
@@ -65,7 +68,8 @@ If `/var/lib/t3os/history.jsonl` is missing, start it with this line, as root wi
 ## 3. Apply
 
 1. Run `t3os doctor` and keep the output.
-2. Run `t3os update start <NEW>` with the full commit you checked. Stop on error.
+2. From the root of the clean checkout, run `t3os update start <NEW>` with the full
+   commit you checked. Stop on error.
    If the release changed, run `t3os update` and review the new release first.
 
    Older versions ignore the argument. If `start` succeeds without printing a target,

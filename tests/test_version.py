@@ -86,6 +86,7 @@ class StampTests(unittest.TestCase):
         (cache / "t3os-0.0.0-1234567.iso").touch()  # flash.sh must not find an old one
         line, iso, out = self.build(self.clone)
         self.assertFalse(line["modified"])
+        self.assertIs(line["fork"], True)
         self.assertEqual(iso, f"t3os-{VERSION['version']}-{VERSION['stage']}-{self.commit[:7]}.iso")
         name = f"{VERSION['stage'].capitalize()} Release {VERSION['version']}"
         self.assertIn(f"{name} ({self.commit[:7]})", out)

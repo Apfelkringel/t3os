@@ -331,7 +331,7 @@ done
 build_id=$(date -u +%Y%m%d-%H%M%S)-$(python3 -c 'import secrets; print(secrets.token_hex(4))')
 echo "$build_id" >"$stage/t3os/build-id"
 # The first line of the box's history, see README.md. First boot corrects the time.
-printf '{"time":"%s","kind":"install","version":"%s","stage":"%s","commit":"%s","modified":%s,"build":"%s","by":"installer"}\n' \
+printf '{"time":"%s","kind":"install","fork":true,"version":"%s","stage":"%s","commit":"%s","modified":%s,"build":"%s","by":"installer"}\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$version" "$release_stage" "$commit" "$modified" "$build_id" >"$stage/t3os/history.jsonl"
 release=$(python3 "$here/root/usr/local/lib/t3os/release" "$stage/t3os/history.jsonl")
 echo "build: t3os $release"

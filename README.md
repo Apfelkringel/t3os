@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > This fork adds fixes to the latest t3os release it has tested. The download in **Start**
-> gets the official release. To use the fork, start with a full clone of this branch and
+> gets the official release. To use the fork, start with a full clone on the `edition` branch and
 > follow [the setup playbook](setup/PLAYBOOK.md) from that folder. Read
 > [Maintaining the fork](#maintaining-the-fork) before updating.
 
@@ -52,8 +52,9 @@ Everything below this was written by my LLMs, not me.
 ## Maintaining the fork
 
 The version number belongs to upstream. The commit printed by the installer identifies
-the exact build. Setup erases a disk. An existing PC still gets update notices from
-upstream, and installing those files can replace fork fixes.
+the exact build. Keep `main` as a copy of upstream and publish tested builds on
+`edition`. An installed PC still announces new upstream versions. To update that PC,
+follow [the update instructions](UPDATING.md). Setup erases a disk.
 
 Run `bin/fork-sync --check` in the clone to compare the current commit with the latest
 published release. It exits with 0 for current, 3 for a newer release and 1 on error.
@@ -63,7 +64,8 @@ They run on demand and leave the checkout, staged changes and remote branches al
 
 Review the diff, test that branch in a separate checkout and follow the
 [project checks](CONTRIBUTING.md#check-your-change). After it passes, use
-`git merge --ff-only sync/vX.Y.Z` from the original branch with the actual version.
+`git merge --ff-only sync/vX.Y.Z` from `edition` with the actual version. Publish
+the tested commit with `git push origin edition` if `origin` is your fork.
 If the release was withdrawn, the tag changed or the changes conflict, review them
 by hand. Submit individual fixes upstream from its current main branch.
 
