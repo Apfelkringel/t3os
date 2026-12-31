@@ -181,6 +181,17 @@ class StampTests(unittest.TestCase):
         self.assertEqual((tree / "stick/layer.sha256").stat().st_mtime, (tree / "VERSION").stat().st_mtime)
         self.assertFalse(self.build(tree)[0]["modified"])
 
+    def test_publish_needs_no_shasum(self):  # Fedora has none
+        broken = self.tmp / "bin/shasum"
+        broken.write_text("#!/bin/sh\nexit 127\n")
+        broken.chmod(0o755)
+        if not shutil.which("sha256sum"):
+            self.skipTest("needs sha256sum")
+        self.unpack()
+        name, tarball = "t3os.tar.gz", self.clone / "stick/.cache/t3os.tar.gz"
+        self.assertEqual((self.clone / "stick/.cache/t3os.tar.gz.sha256").read_text(),
+                         f"{hashlib.sha256(tarball.read_bytes()).hexdigest()}  {name}\n")
+
     def test_a_missing_layer_stops_the_release(self):
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         result = subprocess.run([self.clone / "bin/publish"], env=self.env, capture_output=True, text=True)

@@ -25,7 +25,9 @@ layer=t3os-packages.squashfs
 git merge-base --is-ancestor HEAD origin/main || fail "HEAD is not on origin/main. Push it first"
 [[ -z $(git status --porcelain -uno) ]] || echo "publish: uncommitted changes are not in the tarball" >&2
 [[ -s stick/.cache/$layer ]] || fail "no stick/.cache/$layer. Build it with stick/layer.sh first"
-hash=$(cd stick/.cache && shasum -a 256 "$layer")
+sha256=(sha256sum)
+command -v sha256sum >/dev/null || sha256=(shasum -a 256)
+hash=$(cd stick/.cache && "${sha256[@]}" "$layer")
 # Git gives the added files the date of the commit, like all others. A newer file would
 # look like an edit to build.sh.
 printf '%s\n' "$hash" >stick/.cache/layer.sha256
@@ -40,4 +42,4 @@ git archive --format=tar --prefix=t3os/stick/ --add-file=stick/.cache/layer.sha2
   LICENSE README.md CHANGELOG.md UPDATING.md SECURITY.md CONTRIBUTING.md VERSION docs stick setup bin/t3os-doctor | gzip -9n >"$out"
 tar -xzOf "$out" t3os/VERSION | tee stick/.cache/VERSION
 grep -qx "commit=$(git rev-parse HEAD)" stick/.cache/VERSION || fail "the commit is not in VERSION. Check .gitattributes"
-(cd stick/.cache && shasum -a 256 t3os.tar.gz | tee t3os.tar.gz.sha256)
+(cd stick/.cache && "${sha256[@]}" t3os.tar.gz | tee t3os.tar.gz.sha256)
