@@ -206,6 +206,18 @@ class LayerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not have the layers", result.stderr)
 
+    def test_fetch_names_missing_tools_with_another_ubuntu_iso(self):
+        iso = self.tmp / "my.iso"
+        iso.write_bytes(ISO)
+        (self.tmp / "path/xorriso").unlink()
+        few = self.tmp / "few"  # everything that the start of the script needs, and no xorriso
+        few.mkdir()
+        for tool in ("bash", "env", "sed", "dirname", "find", "curl", "python3", "ssh-keygen", "basename", "mkdir", "chmod", "cat"):
+            (few / tool).symlink_to(shutil.which(tool))
+        result = self.build("fetch", BASE_ISO=str(iso), PATH=str(few))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("install these first: xorriso\n", result.stderr)
+
     def test_require_the_base_image_for_fetch_and_for_build(self):
         image = self.tmp / "custom.iso"
         image.touch()

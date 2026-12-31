@@ -135,10 +135,6 @@ download() {
 # The Ubuntu ISO, resumable, checked against the hash above, from Ubuntu's signed
 # SHA256SUMS. Ubuntu moves each point release to old-releases after the next ones.
 fetch_iso() {
-  if [[ -n ${BASE_ISO:-} ]]; then
-    [[ -f $base && -s $base && -r $base ]] || fail "BASE_ISO: no readable, nonempty image at $base"
-    return
-  fi
   # Name every missing tool now, not after a 3 GB download.
   local tool missing=
   for tool in curl python3 ssh-keygen xorriso; do
@@ -147,6 +143,10 @@ fetch_iso() {
   [[ -z $missing ]] || fail "install these first:$missing
   macOS: brew install xorriso        Debian, Ubuntu, WSL: sudo apt install curl xorriso
   Fedora: sudo dnf install xorriso   Arch: sudo pacman -S libisoburn"
+  if [[ -n ${BASE_ISO:-} ]]; then
+    [[ -f $base && -s $base && -r $base ]] || fail "BASE_ISO: no readable, nonempty image at $base"
+    return
+  fi
   mkdir -p "$cache"
   if [[ -s $base ]] && echo "$iso_sha256  $base" | check_sha 256 2>/dev/null; then return; fi
   local url=https://releases.ubuntu.com/26.04
