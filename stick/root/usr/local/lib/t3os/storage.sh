@@ -116,8 +116,20 @@ check_storage() {
   fi
 }
 
+copy_home() (
+  tmp=$(mktemp -d)
+  trap 'rmdir "$tmp"' EXIT
+  mount "/dev/$vg/home" "$tmp"
+  trap 'umount "$tmp" && rmdir "$tmp"' EXIT
+  # rsync publishes complete files by rename. A retry leaves newer files alone.
+  rsync -aHAX --ignore-existing /home/. "$tmp/"
+  umount "$tmp"
+  trap - EXIT
+  rmdir "$tmp"
+)
+
 storage() {
-  local vg volumes home=/home/${user:?} d tmp uid swap in_root
+  local vg volumes home=/home/${user:?} d uid swap in_root
   storage_layout
   uid=$(id -u "$user")
   make_swap
@@ -129,11 +141,7 @@ storage() {
   # on the root volume keeps SSH working if this mount fails.
   [[ $(blkid -s TYPE -o value "/dev/$vg/home") == xfs ]] || mkfs.xfs -m reflink=1 -L home "/dev/$vg/home"
   if ! mountpoint -q /home; then
-    tmp=$(mktemp -d)
-    mount "/dev/$vg/home" "$tmp"
-    cp -a /home/. "$tmp/"
-    umount "$tmp"
-    rmdir "$tmp"
+    copy_home
   fi
   mount_storage "/dev/$vg/home" /home xfs noatime
 

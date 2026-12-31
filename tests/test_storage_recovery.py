@@ -1,4 +1,5 @@
 """Exercise storage retries with a temporary fstab and simulated volumes."""
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +22,7 @@ class StorageRecoveryTests(unittest.TestCase):
 
     def run_storage(self, body, **env):
         script = STORAGE.replace("/etc/fstab", "fstab")
+        script = script.replace("/home/.", "./home/.")
         # No real disk, service or mount commands in PATH.
         mocks = """
 set -euo pipefail
@@ -112,3 +114,33 @@ storage
         result = self.run_storage(body)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("allocating", result.stdout)
+
+    def test_retry_copies_only_missing_files_and_unmounts_even_on_error(self):
+        source = self.root / "home"
+        target = self.root / "data"
+        target.mkdir()
+        (source / "config").write_text("before")
+        (source / "missing").write_text("preserved")
+        (target / "config").write_text("changed")
+        body = r"""
+vg=installed
+mktemp() { echo "$PWD/data"; }
+mount() { :; }
+umount() { echo unmounted; }
+rmdir() { :; }
+rsync() { "$copier" "$@"; }
+copy_home
+echo published
+"""
+        failed = self.run_storage(body, copier="false")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(failed.stdout.splitlines(), ["unmounted"], failed.stderr)
+        self.assertEqual((target / "config").read_text(), "changed")
+        rsync = shutil.which("rsync")
+        if not rsync:
+            self.skipTest("requires rsync")
+        copied = self.run_storage(body, copier=rsync)
+        self.assertEqual(copied.returncode, 0, copied.stderr)
+        self.assertEqual(copied.stdout.splitlines(), ["unmounted", "published"])
+        self.assertEqual((target / "config").read_text(), "changed")
+        self.assertEqual((target / "missing").read_text(), "preserved")
