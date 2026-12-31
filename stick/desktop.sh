@@ -162,9 +162,17 @@ def read():
         return None
 
 old = read()
-s = (old or b"").decode().replace("\r\n", "\n").rstrip("\n") + "\n"
-want = tomllib.loads(s)
-desktop = want.setdefault("mcp_servers", {}).setdefault("desktop", {})
+try:
+    s = (old or b"").decode().replace("\r\n", "\n")
+    if not s.endswith("\n"):
+        s += "\n"
+    want = tomllib.loads(s)
+except ValueError as e:
+    raise SystemExit(f"Cannot read {p}. {e}")
+servers = want.setdefault("mcp_servers", {})
+if not isinstance(servers, dict) or not isinstance(servers.get("desktop", {}), dict):
+    raise SystemExit(f"Expected a desktop table in {p}. The file stays as it is.")
+desktop = servers.setdefault("desktop", {})
 before = set(desktop)
 python = "/usr/bin/python3"
 previous = "/opt/t3os/desktop-mcp/bin/python"
@@ -174,18 +182,30 @@ if "url" not in desktop and desktop.get("command", python) in (previous, python)
     desktop.setdefault("args", ["/usr/local/lib/t3os/desktop_mcp.py"])
 desktop.setdefault("default_tools_approval_mode", "approve")
 
-header = re.compile(r"""^([ \t]*)\[[ \t]*(["']?)mcp_servers\2[ \t]*\.[ \t]*(["']?)desktop\3[ \t]*\]([ \t]*(?:#.*)?\n)""", re.M)
-if not header.search(s):
-    s += "\n[mcp_servers.desktop]\n"
-s = header.sub(r"\1[mcp_servers.desktop]\4", s)
-at = header.search(s).end()
-body = s[at:]
-if migrate:
-    command = rf"""^([ \t]*)(?:command|"command"|'command')[ \t]*=[ \t]*(["']){re.escape(previous)}\2"""
-    body = re.sub(command, rf'\1command = "{python}"', body, count=1, flags=re.M)
+def outside_strings(pattern, start=0):
+    for match in re.compile(pattern, re.M).finditer(s, start):
+        try:
+            tomllib.loads(s[:match.start()])
+        except ValueError:
+            continue
+        return match
+
+header = outside_strings(r"""^([ \t]*)\[[ \t]*(["']?)mcp_servers\2[ \t]*\.[ \t]*(["']?)desktop\3[ \t]*\]([ \t]*(?:#.*)?\n)""")
 added = "".join(f"{key} = {json.dumps(value)}\n" for key, value in desktop.items() if key not in before)
-s = s[:at] + added + body
-if tomllib.loads(s) != want:
+if not header:
+    s += "\n[mcp_servers.desktop]\n" + added
+else:
+    if migrate:
+        command = outside_strings(rf"""^([ \t]*)(?:command|"command"|'command')[ \t]*=[ \t]*(["']){re.escape(previous)}\2""",
+                                  header.end())
+        if command:
+            s = s[:command.start()] + command[1] + f'command = "{python}"' + s[command.end():]
+    s = s[:header.start()] + header[1] + "[mcp_servers.desktop]" + header[4] + added + s[header.end():]
+try:
+    correct = tomllib.loads(s) == want
+except ValueError:
+    correct = False
+if not correct:
     raise SystemExit(f"Cannot safely change the desktop table in {p}. The file stays as it is.")
 data = s.replace("\n", "\r\n").encode() if b"\r\n" in (old or b"") else s.encode()
 if data != old:

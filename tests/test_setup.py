@@ -877,16 +877,31 @@ export -f tailscale
                 self.assertEqual(after["mcp_servers"].pop("desktop")["default_tools_approval_mode"], "approve")
                 before["mcp_servers"].pop("desktop", None)
                 self.assertEqual(after, before)
-        # Codex could not read these after the change, so they stay as they are.
+        for quote in ('"""', "'''"):
+            example = f'instructions = {quote}\n[mcp_servers.desktop]\n{old}{quote}\n'
+            for real in ("", "[mcp_servers.desktop]\n" + old,
+                         "[mcp_servers.desktop]\nnotes = " + quote + "\n" + old + quote + "\n" + old):
+                with self.subTest(real=real, quote=quote), tempfile.TemporaryDirectory() as home:
+                    config = Path(home) / ".codex/config.toml"
+                    config.parent.mkdir()
+                    config.write_bytes((example + real).replace("\n", "\r\n").encode())
+                    subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
+                    after = config.read_bytes().decode()
+                    self.assertTrue(after.startswith(example.replace("\n", "\r\n")))
+                    server = tomllib.loads(after)["mcp_servers"]["desktop"]
+                    self.assertEqual(server["command"], "/usr/bin/python3")
+                    self.assertEqual(server["default_tools_approval_mode"], "approve")
+                    if "notes" in server:
+                        self.assertEqual(server["notes"], old)
         for text in ('[mcp_servers]\ndesktop = { command = "x" }\n', '[mcp_servers.desktop]\n[mcp_servers."desktop"]\n',
-                     'instructions = """\n[mcp_servers.desktop]\n"""\n',
-                     'instructions = """\n[mcp_servers.desktop]\n"""\n[mcp_servers.desktop]\ncommand = "x"\n',
-                     'instructions = """\n[mcp_servers."desktop"]\n"""\n[mcp_servers.desktop]\n' + key + "\n"):
+                     'mcp_servers = "wrong"\n', 'mcp_servers.desktop = false\n', 'instructions = """unfinished'):
             with self.subTest(text=text), tempfile.TemporaryDirectory() as home:
                 config = Path(home) / ".codex/config.toml"
                 config.parent.mkdir()
                 config.write_text(text)
-                self.assertNotEqual(subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, capture_output=True).returncode, 0)
+                done = subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, capture_output=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertNotIn(b"Traceback", done.stderr)
                 self.assertEqual(config.read_text(), text)
 
     def test_desktop_restores_the_main_screen_after_each_viewer_resize(self):
