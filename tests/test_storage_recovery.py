@@ -26,7 +26,7 @@ class StorageRecoveryTests(unittest.TestCase):
         # No real disk, service or mount commands in PATH.
         mocks = """
 set -euo pipefail
-state=$PWD uid=1000 user=sam
+state=$PWD uid=1000 user=tester
 awk() { /usr/bin/awk "$@"; }
 grep() { /usr/bin/grep "$@"; }
 mountpoint() { return 0; }
@@ -87,7 +87,7 @@ lvs() {
 check_mount() { echo "$1 $2"; [[ $2 != "$missing" ]]; }
 """ + FIRSTBOOT[FIRSTBOOT.index("step storage "):FIRSTBOOT.index("step name ")] + '\necho "start services"'
         (self.root / "storage.done").touch()
-        for missing in ("", "/home", "/var/lib/t3", "/home/sam/.t3/userdata", "/home/sam/.t3/runtime"):
+        for missing in ("", "/home", "/var/lib/t3", "/home/tester/.t3/userdata", "/home/tester/.t3/runtime"):
             for separate in ("yes", "no"):
                 with self.subTest(missing=missing, separate=separate):
                     result = self.run_storage(body, missing=missing, separate=separate, probe="0")
