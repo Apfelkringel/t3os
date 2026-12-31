@@ -1,6 +1,7 @@
 """Syntax checks for the files that only a real install would load.
 Run: python3 -m unittest discover tests"""
 
+import ipaddress
 import json
 import os
 import pwd
@@ -22,6 +23,17 @@ except ImportError:
 
 
 class FileTests(unittest.TestCase):
+    def test_ipv4_first_preserves_the_order_of_the_ipv6_fallbacks(self):
+        rules = (ROOT / "etc/gai.conf").read_text().splitlines()
+        table = {ipaddress.ip_network(prefix): int(priority) for line in rules if line.startswith("precedence ")
+                 for _, prefix, priority in [line.split()]}
+
+        def precedence(address):
+            matches = [net for net in table if ipaddress.ip_address(address) in net]
+            return table[max(matches, key=lambda net: net.prefixlen)] if matches else 0
+        addresses = ["::ffff:192.0.2.2", "::1", "2001:db8:1::2", "2002:c000:201::2", "::192.0.2.2"]
+        self.assertEqual(sorted(reversed(addresses), key=precedence, reverse=True), addresses)
+
     def test_json_and_xml_parse(self):
         json.loads((ROOT / "etc/claude-code/managed-settings.json").read_text())
         ET.parse(ROOT / "etc/xdg/t3os/openbox-menu.xml")
