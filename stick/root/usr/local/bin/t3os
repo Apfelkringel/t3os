@@ -400,11 +400,13 @@ def topics(copy: Copy) -> List[Tuple[str, str, str]]:
 
 
 def guide(args: argparse.Namespace) -> None:
+    entries, _ = history()
+    if args.topic == "update" and entries and entries[-1].get("fork"):
+        return show_update(entries)
     copy, note = newest_copy(newest_release())
     known = topics(copy)
     if not known:
         raise Stop(f"{note}There is no guide on this PC. Read {REPO}#readme")
-    entries, _ = history()
     print(f"{test_note()}{note}From t3os {copy.release or 'at the install'}. "
           f"This PC runs {label(entries[-1]) if entries else 'an unknown version'}.")
     if not args.topic:

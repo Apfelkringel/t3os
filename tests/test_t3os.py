@@ -509,6 +509,17 @@ class FeedbackTests(CommandTests):
 
 
 class UpdateTests(CommandTests):
+    def test_update_help_on_a_fork_keeps_its_instructions_even_with_an_official_guide(self):
+        self.publish(NEW, **{"docs/guide.txt": "update UPDATING.md Install a release\n"})
+        self.history.write_text(json.dumps({**INSTALL, "fork": True}) + "\n")
+        for online in (True, False):
+            if not online:
+                self.server.files.clear()
+            code, out = self.run_command("guide", "update")
+            self.assertEqual(code, 0, out)
+            self.assertIn("origin/edition", out)
+            self.assertNotIn("steps from 0.0.2", out)
+
     def test_a_fork_announces_a_new_base_but_does_not_offer_to_replace_itself(self):
         self.history.write_text(json.dumps({**INSTALL, "fork": True}) + "\n")
         self.publish(OLD._replace(commit="f" * 40))
