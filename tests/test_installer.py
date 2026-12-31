@@ -796,3 +796,91 @@ class AgentUpdateTests(unittest.TestCase):
         result, calls = self.update("codex", "claude", removed=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(calls, ["claude install latest", "claude --version"])
+
+
+@unittest.skipUnless(shutil.which("timeout"), "needs timeout")
+class AgentUpdateIsolationTests(unittest.TestCase):
+    """The script runs with a HOME of its own, so it never updates the tools of this computer."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.bin = self.home / ".local/bin"
+        self.bin.mkdir(parents=True)
+        self.stub("claude", 'echo "claude $*" >>"$HOME/log"')
+        self.stub("codex", 'echo "codex $*" >>"$HOME/log"')
+
+    def stub(self, name, code):
+        (self.bin / name).write_text(f"#!/bin/sh\n{code}\n")
+        (self.bin / name).chmod(0o755)
+
+    def command(self):
+        return subprocess.Popen(["bash", str(STICK / "root/usr/local/bin/t3os-update-agents")],
+                                env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"},
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+
+    def log(self):
+        return (self.home / "log").read_text().splitlines()
+
+    def test_a_codex_update_that_hangs_does_not_stop_claude(self):
+        # Stands in for `timeout`, and writes down the limits that the script asks for.
+        self.stub("timeout", 'echo "$2 $3" >>"$HOME/limits"\nshift 3\nexec /usr/bin/timeout -k 1 1 "$@"')
+        self.stub("codex", '[ "$1" = update ] && exec sleep 2\necho "codex $*" >>"$HOME/log"')
+        process = self.command()
+        process.communicate(timeout=20)
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual(self.log(), ["claude install latest", "codex --version", "claude --version"])
+        limits = " ".join((self.home / "limits").read_text().split())
+        self.assertEqual(limits, "10s 6m 10s 6m 10s 30s 10s 30s")
+        service = (STICK / "root/etc/systemd/user/t3os-update-agents.service").read_text()
+        self.assertIn("TimeoutStartSec=15min", service)
+        self.assertLess(2 * (360 + 10) + 2 * (30 + 10), 15 * 60)
+
+    def test_an_updater_that_asks_gets_no_answer(self):
+        self.stub("codex", 'read -r answer && echo "codex got $answer" >>"$HOME/log"\nexit 0')
+        process = self.command()
+        process.communicate("yes\n" * 9, timeout=20)
+        self.assertEqual(self.log(), ["claude install latest", "claude --version"])
+
+    def test_an_empty_or_partial_standalone_installer_does_not_run(self):
+        release = self.home / "packages/standalone/codex"
+        release.parent.mkdir(parents=True)
+        (self.bin / "codex").rename(release)
+        (self.bin / "codex").symlink_to(release)
+        for reply in ("exit 0", "echo 'touch \"$HOME/ran\"'; exit 18"):
+            self.stub("curl", reply)
+            process = self.command()
+            process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 1)
+            self.assertFalse((self.home / "ran").exists())
+            self.assertEqual(self.log(), ["claude install latest", "codex --version", "claude --version"])
+            (self.home / "log").unlink()
+
+    def test_only_one_runs_at_a_time(self):
+        os.mkfifo(self.home / "go")
+        wait = os.open(self.home / "go", os.O_RDWR)
+        self.addCleanup(os.close, wait)
+        self.stub("codex", '[ "$1" = update ] && { echo started >>"$HOME/log"; read -r _ <"$HOME/go"; }\nexit 0')
+        first = self.command()
+        try:
+            deadline = time.monotonic() + 10
+            while not (self.home / "log").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(self.log(), ["started"])
+            second = self.command()
+            out, _ = second.communicate(timeout=5)
+            self.assertEqual(second.returncode, 0)
+            self.assertIn("another update", out)
+            self.assertEqual(self.log(), ["started"])
+        finally:
+            os.write(wait, b"\n\n")
+            first.communicate(timeout=20)
+        self.assertEqual((first.returncode, self.log()), (0, ["started", "claude install latest", "claude --version"]))
+
+    def test_a_process_that_an_updater_leaves_does_not_keep_the_lock(self):
+        self.stub("codex", '[ "$1" = update ] && { sleep 5 >/dev/null 2>&1 & }\nexit 0')
+        for _ in range(2):
+            process = self.command()
+            self.assertNotIn("another update", process.communicate(timeout=20)[0])
+            self.assertEqual(process.returncode, 0)
