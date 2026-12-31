@@ -1015,7 +1015,7 @@ class GitTmpPacksTests(unittest.TestCase):
         self.assertEqual(status, doctor.WARN)
         self.assertIn("incomplete", detail)
 
-    def test_a_last_level_folder_without_a_repository_is_not_read(self):
+    def test_last_level_folders_are_not_listed_even_when_they_are_repositories(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             self._add_pack(home / "code/a/b/c/repo", "tmp_pack_x", 100)
@@ -1027,6 +1027,7 @@ class GitTmpPacksTests(unittest.TestCase):
         self.assertEqual((status, detail), (doctor.OK, "1 leftover packs"))
         self.assertIn(str(plain.parent), read)
         self.assertNotIn(str(plain), read)
+        self.assertNotIn(str(plain.parent / 'repo'), read)
 
     def test_nested_repo_inside_a_repo_is_still_found_when_time_allows(self):
         with tempfile.TemporaryDirectory() as tmp:
