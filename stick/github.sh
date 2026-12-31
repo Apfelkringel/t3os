@@ -32,12 +32,16 @@ fi
 gh api meta --jq '.ssh_keys[] | "github.com " + .' |
   r 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/known_hosts &&
      while read -r line; do grep -qxF "$line" ~/.ssh/known_hosts || echo "$line" >>~/.ssh/known_hosts; done'
-if ! r 'ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com </dev/null 2>&1 | grep -q "successfully authenticated"'; then
+register=no
+r 'ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com </dev/null 2>&1 | grep -q "successfully authenticated"' || register=yes
+if [[ $register == yes || ${SIGN:-} == 1 ]]; then
   r 'test -e ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N "" -C "$(whoami)@$(hostname) GitHub" -f ~/.ssh/id_ed25519'
   pub=$(mktemp)
+  trap 'rm -f "$pub"' EXIT
   r 'cat ~/.ssh/id_ed25519.pub' >"$pub"
+fi
+if [[ $register == yes ]]; then
   gh ssh-key add "$pub" --title "$name GitHub $(date +%F)"
-  rm -f "$pub"
 fi
 
 git_name=${GIT_NAME:-$(git config --global user.name || true)}
@@ -46,17 +50,14 @@ git_email=${GIT_EMAIL:-$(git config --global user.email || true)}
 r "git config --global user.name $(printf %q "$git_name") && git config --global user.email $(printf %q "$git_email") &&
    git config --global url.git@github.com:.pushInsteadOf https://github.com/ && git config --global init.defaultBranch main"
 if [[ ${SIGN:-} == 1 ]]; then
-  r 'git config --global gpg.format ssh && git config --global user.signingkey ~/.ssh/id_ed25519.pub &&
-     git config --global commit.gpgsign true && git config --global tag.gpgsign true &&
-     echo "$(git config --global user.email) $(cat ~/.ssh/id_ed25519.pub)" >~/.ssh/allowed_signers &&
-     git config --global gpg.ssh.allowedSignersFile ~/.ssh/allowed_signers'
-  pub=$(mktemp)
-  r 'cat ~/.ssh/id_ed25519.pub' >"$pub"
   # Needs the admin:ssh_signing_key scope: gh auth refresh -s admin:ssh_signing_key
   signing_keys=$(gh api user/ssh_signing_keys --jq '.[].key')
   grep -qF "$(awk '{ print $2 }' "$pub")" <<<"$signing_keys" ||
     gh ssh-key add "$pub" --type signing --title "$name signing $(date +%F)"
-  rm -f "$pub"
+  r 'git config --global gpg.format ssh && git config --global user.signingkey ~/.ssh/id_ed25519.pub &&
+     git config --global commit.gpgsign true && git config --global tag.gpgsign true &&
+     echo "$(git config --global user.email) $(cat ~/.ssh/id_ed25519.pub)" >~/.ssh/allowed_signers &&
+     git config --global gpg.ssh.allowedSignersFile ~/.ssh/allowed_signers'
 fi
 
 echo "== $name: GitHub checks"

@@ -980,6 +980,45 @@ ssh() {
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn("successfully authenticated", result.stdout)
 
+    STUBS = {
+        "ssh": """[ "$HOME" = "$BOX" ] || HOME=$BOX exec bash -c "${!#}"
+echo "$SSH"; exit 1""",
+        "hostname": "echo box",
+        "gh": """case "$1 $2" in
+"api meta") echo "github.com ssh-ed25519 AAAA" ;;
+"api user/ssh_signing_keys") [ -n "$SCOPE" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
+"api user") [ -n "$LOGIN" ] || { echo "gh: Bad credentials" >&2; exit 1; }; echo "$LOGIN" ;;
+esac""",
+    }
+
+    def setup_box(self, **env):
+        """Runs github.sh. Returns its result, the git config of the box, and the temporary files that are left."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for name in ("bin", "box", "here", "tmp"):
+                (tmp / name).mkdir()
+            for name, text in self.STUBS.items():
+                (tmp / "bin" / name).write_text(f"#!/bin/bash\n{text}\n")
+                (tmp / "bin" / name).chmod(0o755)
+            result = subprocess.run(["bash", str(STICK / "github.sh"), "box"], text=True, capture_output=True, env={
+                "PATH": f"{tmp}/bin:{os.environ['PATH']}", "HOME": str(tmp / "here"), "BOX": str(tmp / "box"), "TMPDIR": str(tmp / "tmp"),
+                "GIT_NAME": "Octo Cat", "GIT_EMAIL": "octo@example.com", "LOGIN": "octocat", "SCOPE": "yes",
+                "SSH": "Hi octocat! You've successfully authenticated, but GitHub does not provide shell access.", **env})
+            config, key = tmp / "box/.gitconfig", tmp / "box/.ssh/id_ed25519.pub"
+            return result, config.read_text() if config.exists() else "", key.exists(), list((tmp / "tmp").iterdir())
+
+    def test_signing_gets_its_key_when_github_works_with_another_one(self):
+        result, config, key, _ = self.setup_box(SIGN="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gpgsign = true", config)
+        self.assertTrue(key)
+
+    def test_a_failure_leaves_no_temporary_file(self):
+        result, config, _, left = self.setup_box(SIGN="1", SCOPE="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(left, [])
+        self.assertNotIn("gpgsign = true", config)
+
     def test_existing_signing_key_is_not_readded_under_pipefail(self):
         # When `gh api user/ssh_signing_keys` emits more than a pipe buffer, `grep -qF`
         # closes the pipe after matching the first line and `gh` exits with SIGPIPE (141).
