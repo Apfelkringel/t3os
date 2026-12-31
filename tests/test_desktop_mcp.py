@@ -193,7 +193,7 @@ class DesktopMcpTests(unittest.TestCase):
         server.calling.id = 7
 
         def lookup(argv, **kwargs):
-            server.cancelled.add(7)
+            server.cancellations.setdefault(7, threading.Event()).set()
             return subprocess.CompletedProcess(argv, 0, b"keycode 71 = F5\n", b"")
 
         with mock.patch.object(subprocess, "run", side_effect=lookup) as run:
@@ -201,7 +201,7 @@ class DesktopMcpTests(unittest.TestCase):
                 server.key("F5 Return")
             run.assert_called_once()
         for action, args in (("launch", {"command": "xterm"}), ("open_url", {"url": "about:blank"})):
-            server.cancelled.add(7)
+            server.cancellations.setdefault(7, threading.Event()).set()
             with self.subTest(action=action), mock.patch.object(subprocess, "Popen") as start, \
                     mock.patch.object(server, "send") as send:
                 server.call(7, {"name": action, "arguments": args})
@@ -347,6 +347,7 @@ class DesktopMcpTests(unittest.TestCase):
                     result = sent.get(timeout=10)["result"]
                 self.assertEqual(result.get("isError", False), stop)
                 self.assertEqual("".join(typed), text[:100] if stop else text)
+                self.assertFalse(server.cancellations)
                 self.assertLessEqual(max(map(len, typed)), 100)  # xdotool ends its part also when this server ends
 
     def test_a_stopped_agent_does_not_run_the_line_that_it_types(self):
@@ -355,7 +356,7 @@ class DesktopMcpTests(unittest.TestCase):
 
         def run(*args, timeout=30):
             typed.append(args[-1])
-            server.cancelled.add(7)
+            server.cancellations.setdefault(7, threading.Event()).set()
             return b""
 
         with mock.patch.object(server, "run", run), self.assertRaisesRegex(RuntimeError, "Stopped"):
@@ -369,7 +370,7 @@ class DesktopMcpTests(unittest.TestCase):
         def run(*args, timeout=30):
             steps.append(args[0])
             if args[0] == "xdotool":
-                server.cancelled.add(7)
+                server.cancellations.setdefault(7, threading.Event()).set()
             return b"keycode   8 =\n"
 
         with mock.patch.object(server, "run", run), \
@@ -417,7 +418,7 @@ class DesktopMcpTests(unittest.TestCase):
             with self.subTest(tool=tool):
                 server = load_server()
                 server.SHARED_DISPLAY, server.KEYS_WAIT, server.calling.id = None, 0, 7
-                server.cancelled.add(7)
+                server.cancellations.setdefault(7, threading.Event()).set()
                 with mock.patch.object(server, "run", return_value=b"keycode   8 =\n") as run:
                     with self.assertRaisesRegex(RuntimeError, "Stopped"):
                         getattr(server, tool)(*args)

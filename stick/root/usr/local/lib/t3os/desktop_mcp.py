@@ -58,7 +58,7 @@ input_lock = threading.Lock()  # a click during typing can send half the text to
 notices: list[str] = []  # told to the agent once, in the next tool result
 session = {"key": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}  # Codex: set from each call
 calling = threading.local()
-cancelled: set = set()  # ids of tool calls that the person stopped, for example with Escape
+cancellations: dict[str | int, threading.Event] = {}
 
 
 class Image:
@@ -377,7 +377,8 @@ def screenshot():
 
 def check_stop(done: str) -> None:
     """Keys and clicks wait for the text before them. The person can stop the agent in that time."""
-    if getattr(calling, "id", None) in cancelled:
+    event = cancellations.get(getattr(calling, "id", None))
+    if event and event.is_set():
         raise RuntimeError(f"Stopped. {done}")
 
 
@@ -601,7 +602,7 @@ def call(rid, params: dict) -> None:
     except Exception as e:
         result = {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
     finally:
-        cancelled.discard(rid)
+        cancellations.pop(rid, None)
         del calling.id
     send({"jsonrpc": "2.0", "id": rid, "result": result})
 
@@ -623,11 +624,17 @@ def serve() -> None:
             continue
         method, params = msg.get("method"), msg.get("params", {})
         if method == "notifications/cancelled":
-            if type(params.get("requestId")) in (str, int):
-                cancelled.add(params["requestId"])
+            target = params.get("requestId")
+            if type(target) in (str, int) and (event := cancellations.get(target)):
+                event.set()
+            continue
         if rid is None or method is None:
             continue  # a notification, or a reply to us
         if method == "tools/call":
+            if rid in cancellations:
+                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "request id already in use"}})
+                continue
+            cancellations[rid] = threading.Event()
             threading.Thread(target=call, args=(rid, params), daemon=True).start()
             continue
         if method == "initialize":
