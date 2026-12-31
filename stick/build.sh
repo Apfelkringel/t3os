@@ -498,6 +498,11 @@ if text.count(old) != 1:
     sys.exit("build: this Ubuntu ISO does not have the layers that the package layer needs")
 print(text.replace(old, new), end="")
 PY
+  # Another build can replace the cached layer after we release build.lock.
+  if [[ -n ${OUT_ISO:-} && $layer -ef $cache/t3os-packages.squashfs ]]; then
+    ln "$layer" "$stage/layer.squashfs" || cp "$layer" "$stage/layer.squashfs"
+    layer=$stage/layer.squashfs
+  fi
   maps+=(-map "$layer" /casper/ubuntu-server-minimal.ubuntu-server.t3os.squashfs
     -map "$stage/install-sources.yaml" /casper/install-sources.yaml)
 else

@@ -414,6 +414,31 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(image.read_bytes(), ISO)
 
+    def test_replacing_the_cached_layer_does_not_change_a_build_already_packing_it(self):
+        self.file.write_bytes(LAYER)
+        (self.tmp / "path/xorriso").write_text("""#!/bin/sh
+set -eu
+while [ $# -gt 1 ]; do
+  case $1 in
+    -extract) cp "$HOME/sources" "$3"; exit ;;
+    -outdev) out=$2 ;;
+    -map) case $3 in /casper/*.squashfs) layer=$2 ;; esac ;;
+  esac
+  shift
+done
+cd "$HOME/stick/.cache"
+if python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 8>>build.lock; then
+  echo replacement >next
+  mv next t3os-packages.squashfs
+fi
+cat "$layer" >"$out"
+""")
+        out = self.tmp / "a.iso"
+        result = self.build(T3OS_LAYER=str(self.file), OUT_ISO=str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out.read_bytes(), LAYER)
+        self.assertEqual(list(self.cache.glob("stage.*")), [])
+
     def test_overlapping_builds_pack_only_their_own_settings(self):
         (self.tmp / "path/xorriso").write_text("""#!/bin/sh
 set -eu
