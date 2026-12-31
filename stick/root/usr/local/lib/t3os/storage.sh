@@ -108,12 +108,32 @@ check_storage() {
   local vg volumes d
   storage_layout
   check_mount "/dev/$vg/home" /home
-  if has_volume t3; then
+  if has_volume t3 || [[ -e $state/t3.formatted ]]; then
     check_mount "/dev/$vg/t3" /var/lib/t3
     for d in userdata runtime; do
       check_mount "/var/lib/t3/$d" "/home/${user:?}/.t3/$d"
     done
   fi
+}
+
+make_xfs() {
+  local dev=/dev/$vg/$1 stamp=$state/$1.formatted type
+  type=$(wipefs --no-act --noheadings --output TYPE "$dev")
+  if mountpoint -q "$2"; then
+    check_mount "$dev" "$2"
+    [[ $type == xfs ]] || return 1
+  elif [[ $type == xfs ]]; then
+    [[ ! -e $stamp ]] || return 0
+    # mkfs can leave a signature before it finishes. Check without writing.
+    xfs_repair -n "$dev"
+  elif [[ -z $type && ! -e $stamp ]]; then
+    mkfs.xfs -m reflink=1 -L "$1" "$dev"
+  else
+    echo "t3os: unexpected file system on $dev, refusing to format" >&2
+    return 1
+  fi
+  sync
+  touch "$stamp"
 }
 
 copy_home() (
@@ -139,7 +159,7 @@ storage() {
   # /home is one XFS volume with no mounts between repos, worktrees and package
   # caches, because hard links do not work across mounts. The copy that stays
   # on the root volume keeps SSH working if this mount fails.
-  [[ $(blkid -s TYPE -o value "/dev/$vg/home") == xfs ]] || mkfs.xfs -m reflink=1 -L home "/dev/$vg/home"
+  make_xfs home /home
   if ! mountpoint -q /home; then
     copy_home
   fi
@@ -148,7 +168,7 @@ storage() {
   # T3 Code makes its update backups with reflinks, so the database and the
   # backups (runtime/db-backup) share this volume.
   if has_volume t3; then
-    [[ $(blkid -s TYPE -o value "/dev/$vg/t3") == xfs ]] || mkfs.xfs -m reflink=1 -L t3 "/dev/$vg/t3"
+    make_xfs t3 /var/lib/t3
     mount_storage "/dev/$vg/t3" /var/lib/t3 xfs noatime
     install -d -m 700 -o "$user" -g "$user" "$home/.t3"
     for d in userdata runtime; do

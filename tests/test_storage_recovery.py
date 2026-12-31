@@ -144,3 +144,35 @@ echo published
         self.assertEqual(copied.stdout.splitlines(), ["unmounted", "published"])
         self.assertEqual((target / "config").read_text(), "changed")
         self.assertEqual((target / "missing").read_text(), "preserved")
+
+    def test_only_a_blank_unclaimed_volume_can_be_formatted(self):
+        body = r"""
+vg=installed
+wipefs() { echo "$kind"; return "$probe"; }
+mountpoint() { return 1; }
+mkfs.xfs() { echo "$*"; return "$rc"; }
+xfs_repair() { echo "$*"; return "$rc"; }
+sync() { echo sync; }
+touch() { : >"$1"; }
+make_xfs home /home
+"""
+        stamp = self.root / "home.formatted"
+        for kind, probe, rc in [("ext4", "0", "0"), ("", "1", "0"), ("xfs", "0", "1"), ("", "0", "1")]:
+            result = self.run_storage(body, kind=kind, probe=probe, rc=rc)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(stamp.exists())
+            if kind or probe != "0":
+                self.assertNotIn("-L home", result.stdout)
+        created = self.run_storage(body, kind="", probe="0", rc="0")
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertTrue(stamp.exists())
+        self.assertEqual(created.stdout.splitlines(), ["-m reflink=1 -L home /dev/installed/home", "sync"])
+        lost = self.run_storage(body, kind="", probe="0", rc="0")
+        self.assertNotEqual(lost.returncode, 0)
+        self.assertFalse(lost.stdout)
+        stamp.unlink()
+        resumed = self.run_storage(body, kind="xfs", probe="0", rc="0")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertTrue(stamp.exists())
+        self.assertIn("-n /dev/installed/home", resumed.stdout)
+        self.assertNotIn("-L home", resumed.stdout)
