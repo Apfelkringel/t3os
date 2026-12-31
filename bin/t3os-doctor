@@ -1245,7 +1245,7 @@ def limits_cpu(box: Box) -> Result:
 @check("limits", "vdo", linux_only=True)
 def limits_vdo(box: Box) -> Result:
     """A VDO pool shows more space than it has. Writes fail when its real space fills."""
-    rc, out, _ = run(["sudo", "-n", "lvs", "--noheadings", "--nosuffix", "-o", "lv_name,data_percent",
+    rc, out, _ = run(["sudo", "-n", "lvs", "--noheadings", "--nosuffix", "-o", "lv_full_name,data_percent",
                       "-S", "segtype=vdo-pool"])
     if rc != 0:
         return SKIP, "no LVM, or no passwordless sudo to read it"
@@ -1253,17 +1253,23 @@ def limits_vdo(box: Box) -> Result:
     if not pools:
         return SKIP, "no VDO pool"
     used = max(pools.values())
-    detail = ", ".join(f"{name} {pct:.0f}% of real space used" for name, pct in pools.items())
+    detail = ", ".join(f"{name} {pct:.0f}% of real space used" for name, pct in sorted(pools.items()))
     return (FAIL if used >= 90 else WARN if used >= 80 else OK), detail
 
 
 def parse_vdo_pools(out: str) -> Dict[str, float]:
-    """`lvs -o lv_name,data_percent` output to {pool: percent used}."""
-    pools = {}
+    """`lvs -o lv_full_name,data_percent` output to {pool: percent used}."""
+    pools: Dict[str, float] = {}
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) == 2:
-            pools[parts[0]] = float(parts[1])
+        if len(parts) != 2:
+            continue
+        try:
+            pct = float(parts[1])
+        except ValueError:
+            continue
+        name = parts[0]
+        pools[name] = max(pools[name], pct) if name in pools else pct
     return pools
 
 

@@ -497,6 +497,30 @@ class ParserTests(unittest.TestCase):
         out = "  workpool  41.27\n  other\n"
         self.assertEqual(doctor.parse_vdo_pools(out), {"workpool": 41.27})
 
+    def test_vdo_fullness_keeps_same_lv_name_across_volume_groups_in_any_order(self):
+        rows = [("vg0", "workpool", "95.00"), ("vg1", "workpool", "10.00")]
+
+        def fake_lvs(order):
+            def run(cmd, **kwargs):
+                cols = cmd[cmd.index("-o") + 1].split(",")
+                fields = {"vg_name": 0, "lv_name": 1, "data_percent": 2}
+                lines = []
+                for row in order:
+                    vals = [f"{row[0]}/{row[1]}" if col == "lv_full_name" else row[fields[col]] for col in cols]
+                    lines.append("  " + "  ".join(vals))
+                return 0, "\n".join(lines) + "\n", ""
+            return run
+
+        for order in (rows, list(reversed(rows))):
+            with self.subTest(order=order), mock.patch.object(doctor, "run", side_effect=fake_lvs(order)):
+                status, detail = doctor.limits_vdo(None)
+                self.assertEqual(status, doctor.FAIL)
+                self.assertIn("vg0/workpool 95%", detail)
+                self.assertIn("vg1/workpool 10%", detail)
+
+        self.assertEqual(doctor.parse_vdo_pools("workpool 95.0\nworkpool 10.0\n"), {"workpool": 95.0})
+        self.assertEqual(doctor.parse_vdo_pools("workpool 10.0\nworkpool 95.0\n"), {"workpool": 95.0})
+
     def test_open_ports_reads_lists_and_skips_an_empty_set(self):
         tcp = "\tset public_tcp {\n\t\ttype inet_service\n\t\telements = { 22, 80,\n\t\t\t     3000-3010 }\n\t}\n"
         udp = "\tset public_udp {\n\t\ttype inet_service\n\t}\n"
