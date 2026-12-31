@@ -102,7 +102,7 @@ if ! grep -Eq '(^| )t3os\.erase( |$)' /proc/cmdline; then
     [ "$names" = "$target" ] || several DISKS-NOT-EMPTY "THIS PC HAS SEVERAL DISKS, AND ONE HAS DATA ON IT"
     stop DISK-NOT-EMPTY "THIS PC ALREADY HAS DATA ON ITS DISK" "$(describe "$disk") is not empty." \
       "If t3os just finished installing: remove the USB drive, and press Ctrl+Alt+Del." \
-      "If you want to delete everything on this disk and install t3os: press Ctrl+Alt+Del. At the menu, press the down arrow within 5 seconds, and pick ERASE."
+      "If you want to delete everything on this disk and install t3os: press Ctrl+Alt+Del. If needed, press the PC's boot menu key again and pick the USB drive. In the t3os menu, press the down arrow within 5 seconds and pick ERASE."
   done
 elif [ "$names" != "$target" ]; then
   several SEVERAL-DISKS "THIS PC HAS MORE THAN ONE INTERNAL DISK"

@@ -139,7 +139,11 @@ class DiskGuardTests(unittest.TestCase):
         message = self.install(NVME, full="nvme0n1")
         self.assertIn("DISK-NOT-EMPTY: /dev/nvme0n1 (1T Disk) is not empty. Nothing was erased.", message)
         self.assertIn("remove the USB drive", message)
-        self.assertIn("pick ERASE", message)
+        erase = message.partition("delete everything")[2]
+        steps = ["Ctrl+Alt+Del", "boot menu key", "pick the USB drive", "t3os menu", "5 seconds", "pick ERASE"]
+        for step in steps:
+            self.assertIn(step, erase)
+        self.assertEqual(sorted(steps, key=erase.index), steps)
 
     def test_erase_stops_and_names_the_disks_when_there_is_more_than_one(self):
         for flag in ("t3os.auto", "t3os.erase"):
