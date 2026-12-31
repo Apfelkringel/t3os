@@ -29,7 +29,6 @@ hash=$(cd stick/.cache && shasum -a 256 "$layer")
 # Git gives the added files the date of the commit, like all others. A newer file would
 # look like an edit to build.sh.
 printf '%s\n' "$hash" >stick/.cache/layer.sha256
-# Read the committed files, even when the working tree has edits.
 git archive --prefix=stick/ --add-file=stick/.cache/layer.sha256 --prefix= HEAD README.md UPDATING.md docs stick bin/t3os-doctor |
   python3 -c '
 import hashlib, json, sys, tarfile

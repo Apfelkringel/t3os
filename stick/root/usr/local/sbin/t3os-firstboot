@@ -48,7 +48,6 @@ try_step() {
 # Use the same tools during setup and in plain SSH commands.
 tool_path='export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.local/share/vite-plus/bin:$HOME/.local/share/pnpm/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$HOME/.vite-plus/bin:$PATH"'
 
-# A pipe can run the start of a script before curl reports a failed download.
 run_installer() {
   local script
   script=$(curl -fsSL "$1" --max-time 120) && [[ -n $script ]] && "${@:2}" <<<"$script"

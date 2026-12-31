@@ -54,7 +54,6 @@ class TimeTests(unittest.TestCase):
                 run.assert_called_once_with(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], timeout=3)
 
     def test_invalid_time_data_falls_back_to_next_source(self):
-        # 2026-01-01T00:00:00Z = 1767225600.0
         good = "HTTP/2 200\ndate: Thu, 01 Jan 2026 00:00:00 GMT\n\nT3TIMING 0.1 0.3\n"
         bad_sources = (
             ("cached", good.replace("HTTP/2 200", "HTTP/2 200\nAge: 60")),

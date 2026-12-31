@@ -115,7 +115,6 @@ mount_storage() {
   check_mount "$source" "$target"
 }
 
-# On a later boot, nofail in fstab can leave the recovery copy of /home visible.
 check_storage() {
   local vg volumes d
   storage_layout
@@ -153,7 +152,6 @@ copy_home() (
   trap 'rmdir "$tmp"' EXIT
   mount "/dev/$vg/home" "$tmp"
   trap 'umount "$tmp" && rmdir "$tmp"' EXIT
-  # rsync publishes complete files by rename. A retry leaves newer files alone.
   rsync -aHAX --ignore-existing /home/. "$tmp/"
   umount "$tmp"
   trap - EXIT

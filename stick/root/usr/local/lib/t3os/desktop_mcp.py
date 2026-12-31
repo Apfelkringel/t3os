@@ -490,7 +490,6 @@ def type_text(text: str) -> str:
     # xdotool types "\n" as Linefeed, which GTK ignores, and "\r" as Return.
     text = text.replace("\r\n", "\n").replace("\n", "\r")
     with action("No text was typed."):
-        # Only a private screen has one owner of its spare keys.
         if text.isascii() or SHARED_DISPLAY:
             type_keys(text)
         else:

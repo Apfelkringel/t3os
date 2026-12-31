@@ -23,7 +23,6 @@ class StorageRecoveryTests(unittest.TestCase):
     def run_storage(self, body, **env):
         script = STORAGE.replace("/etc/fstab", "fstab")
         script = script.replace("/home/.", "./home/.").replace("/swap.img", "swap.img")
-        # No real disk, service or mount commands in PATH.
         mocks = """
 set -euo pipefail
 state=$PWD uid=1000 user=tester

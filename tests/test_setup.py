@@ -292,7 +292,6 @@ netplan() {
             self.assertEqual(boot("long enough again", False), ["generate", "apply"])
             self.assertEqual(live.read_text(), good)
             offline.unlink()
-            # The old file is back but the failed apply may have changed the running network.
             self.assertEqual(boot("long enough"), ["generate", "apply"])
             self.assertEqual(boot("long enough"), [])
             self.assertEqual(boot("long enough again"), ["generate", "apply"])
@@ -731,7 +730,6 @@ restart() { eval "$1"; }
             config.write_text(json.dumps({"mcpServers": {"desktop": old}}))
             entry = Path(home, "desktop")
             entry.write_text(json.dumps(old))
-            # Run the test double without a login shell or any of the user's startup files.
             setup = setup.replace("bash -lc", "bash -c")
             result = subprocess.run(["bash", "-c", 'r() { bash -c "$1"; }\n' + setup], cwd=home, capture_output=True,
                                     text=True, env={"HOME": home, "PATH": home + os.pathsep + os.environ["PATH"]})

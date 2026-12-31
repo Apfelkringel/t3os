@@ -636,7 +636,6 @@ def main() -> None:
         for n, label in live().items():
             print(f"{n}\t{display(int(n))}\t{port(int(n))}\t{label}")
     elif cmd == "when-idle" and len(sys.argv) > 2:
-        # A newly started service can still be sweeping screens from its previous run.
         for _ in range(100):
             if os.path.exists(SOCK):
                 break

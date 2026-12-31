@@ -114,7 +114,6 @@ def newest_release() -> Optional[Release]:
     status, body = curl(f"{RELEASES}/latest/download/VERSION", 3)
     release = parse_version(body.decode(errors="replace")) if status == 200 else None
     if release:
-        # A manual check can learn about a withdrawal before the next daily notice.
         with contextlib.suppress(OSError):
             notice_state(asked=time.time(), newest=list(release))
     return release

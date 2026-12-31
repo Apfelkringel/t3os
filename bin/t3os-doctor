@@ -176,8 +176,6 @@ def toml_table(text: str, *keys: str) -> dict:
     if sys.version_info >= (3, 11):
         import tomllib
         return table(tomllib.loads(text), *keys)
-    # Older macOS Python has no tomllib. Read only the simple tables and
-    # single-line values that t3os writes, never examples in instructions.
     result = {}
     section = ()
     for line in toml_no_multiline(text).splitlines():
@@ -1265,7 +1263,6 @@ def limits_disk(box: Box) -> Result:
                 except OSError:
                     matches = False
             else:
-                # findmnt resolves LVM aliases, UUIDs and labels.
                 rc, root, _ = run(["findmnt", "-rn", "-o", "FSROOT", "--source", source, "--mountpoint", target])
                 expected = "/"
                 if len(fields) >= 4 and fields[2] == "btrfs":

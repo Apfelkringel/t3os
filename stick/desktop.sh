@@ -60,7 +60,6 @@ r 'sudo tee /usr/local/bin/t3os-doctor >/dev/null && sudo chmod 755 /usr/local/b
 r 'sudo /usr/local/sbin/t3os-desktop-setup --enable-services >/dev/null'
 # Sandboxes need unprivileged user namespaces (see 90-t3os.conf).
 r 'sudo sysctl --system >/dev/null'
-# A screen can still open after the first check. Reserve the idle daemon until each restart.
 restart() {
   if [[ ${FORCE:-} == 1 ]]; then
     r "$1"
@@ -185,7 +184,6 @@ if migrate:
     body = re.sub(command, rf'\1command = "{python}"', body, count=1, flags=re.M)
 added = "".join(f"{key} = {json.dumps(value)}\n" for key, value in desktop.items() if key not in before)
 s = s[:at] + added + body
-# A header or command in a long string can look like the one we want.
 if tomllib.loads(s) != want:
     raise SystemExit(f"Cannot safely change the desktop table in {p}. The file stays as it is.")
 data = s.replace("\n", "\r\n").encode() if b"\r\n" in (old or b"") else s.encode()

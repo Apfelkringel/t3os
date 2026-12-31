@@ -17,7 +17,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 status=$here/.cache/flash.status
 disk=${1:?usage: flash.sh diskN (macOS) or sdX (Linux)}
 mkdir -p "$here/.cache"
-# The shell keeps the lock until the last writer of flash.status exits.
 exec 9>>"$here/.cache/flash.lock"
 python3 -I -c '
 import fcntl, sys
@@ -35,7 +34,6 @@ isos=("$here"/.cache/t3os-*.iso)
 [[ -n ${ISO:-} || ${#isos[@]} == 1 ]] || fail "more than one ISO in .cache. Set ISO to the one to write"
 iso=${ISO:-${isos[0]}}
 [[ -f $iso && -s $iso ]] || fail "no ISO at $iso; run stick/build.sh first"
-# A build can replace the ISO while the user reads the question.
 exec 3<"$iso"
 [[ -n ${ISO:-} || ! -e $here/.cache/building ]] || fail "the last build has not finished. Run stick/build.sh again or set ISO"
 image=$(python3 -I -c 'import os; s = os.fstat(0); print(s.st_size, s.st_mtime_ns)' <&3)

@@ -262,7 +262,6 @@ class ReleaseTests(CommandTests):
                 self.assertIn("could not be saved: Permission denied.", out)
                 self.assertIn(f"From t3os {NEXT if cached == NEW else NEW}.", out)
                 self.assertTrue(cached.archive().exists())
-                # The fresh download is available only in memory. A failed retry still needs the old copy.
                 self.server.files.pop(f"/releases/download/v{NEXT.version if cached == NEW else NEW.version}/t3os.tar.gz")
                 with mock.patch.object(Path, "unlink", side_effect=denied):
                     self.assertIn(f"From t3os {expected}.", self.run_command("guide", "catches")[1])

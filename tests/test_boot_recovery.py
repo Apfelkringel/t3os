@@ -39,7 +39,6 @@ class BootRecoveryTests(unittest.TestCase):
         )
 
     def installer(self, name, **env):
-        # Skip runuser and the login profile, but keep the exact user command.
         code = section("tool_path=", "# T3OS_HOSTNAME, else") + r"""
 id() { echo 1000; }
 env() { /bin/bash -c "systemctl() { :; }; t3() { echo started; }; ${!#}"; }

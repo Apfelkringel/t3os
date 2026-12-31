@@ -54,7 +54,6 @@ base=${BASE_ISO:-$cache/$iso_name}
 stage=$cache/stage
 fail() { echo "build: $*" >&2; exit 1; }
 
-# Downloads, the host key and the default image share this cache.
 mkdir -p "$cache"
 chmod 700 "$cache"
 exec 8>>"$cache/build.lock"
@@ -488,7 +487,6 @@ else
 fi
 
 umask 077
-# A named image now has its own files. Other builds can prepare theirs.
 if [[ -n ${OUT_ISO:-} ]]; then exec 8>&-; fi
 # xorriso treats a missing input as a new, empty ISO.
 xorriso -indev "$base" -abort_on WARNING -ls /casper/install-sources.yaml -- -abort_on FAILURE -outdev "$work/image" \
@@ -496,7 +494,6 @@ xorriso -indev "$base" -abort_on WARNING -ls /casper/install-sources.yaml -- -ab
   -boot_image any replay || fail "could not write the ISO. See the error above"
 mv -f "$work/image" "$out"
 if [[ -z ${OUT_ISO:-} ]]; then
-  # Only the names made above belong to the automatic cleanup.
   for old in "$cache"/t3os-*.iso; do
     [[ ${old##*/} =~ ^t3os-[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+)?-[a-f0-9]{7}(-modified)?\.iso$ ]] || continue
     for input in "$out" "${inputs[@]}"; do
