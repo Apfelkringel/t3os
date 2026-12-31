@@ -68,8 +68,26 @@ root=$(cd "$here/.." && pwd)
 field_of() { sed -n "s/^$1=//p" "$root/VERSION" 2>/dev/null || true; }
 version=$(field_of version) release_stage=$(field_of stage) commit=$(field_of commit)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $release_stage =~ ^[a-z]*$ ]] || fail "no version in $root/VERSION"
-if [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
-  # All files of a tarball have the same date, so an edited file is newer.
+if [[ $commit =~ ^[0-9a-f]{40}$ && -f $root/build-files.json ]]; then
+  changes=$(cd "$root" && python3 - <<'PY'
+import hashlib, json, os
+from pathlib import Path
+
+expected = json.loads(Path("build-files.json").read_text())
+files = {Path("README.md"), Path("UPDATING.md")}
+for folder in ("stick", "bin", "docs"):
+    for base, dirs, names in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != ".cache"]
+        files.update(Path(base, name) for name in names if name != ".DS_Store")
+for file in sorted(files | set(map(Path, expected))):
+    if not file.is_file():
+        print(file, "(missing)")
+    elif file.is_symlink() or expected.get(str(file)) != hashlib.sha256(file.read_bytes()).hexdigest():
+        print(file)
+PY
+  )
+elif [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
+  # GitHub source archives and older releases have no checksums.
   changes=$(find "$here" "$root"/{bin,docs,README.md,UPDATING.md} -name .cache -prune -o -type f ! -name .DS_Store -newer "$root/VERSION" -print)
   # A release before 0.0.9 has no build-files.
   while IFS= read -r -d '' file; do

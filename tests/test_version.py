@@ -126,6 +126,20 @@ class StampTests(unittest.TestCase):
         self.assertEqual(package.read_bytes(), DEB)
         self.assertEqual((self.clone / "stick/.cache/stage/t3os/debs/image.deb").read_bytes(), DEB)
 
+    def test_an_old_timestamp_does_not_hide_changed_release_contents(self):
+        tree = self.unpack()
+        config = tree / "stick/root/etc/gtk-3.0/settings.ini"
+        before = config.read_bytes()
+        stamp = (tree / "VERSION").stat().st_mtime - 60
+        config.write_bytes(before + b"\n# edited\n")
+        os.utime(config, (stamp, stamp))
+        line, _, log = self.build(tree)
+        self.assertTrue(line["modified"])
+        self.assertIn(config.name, log)
+        config.write_bytes(before)
+        os.utime(config, (stamp, stamp))
+        self.assertFalse(self.build(tree)[0]["modified"])
+
     def test_a_release_has_the_same_commit_without_git(self):
         tree = self.unpack()
         self.assertFalse(self.build(tree)[0]["modified"])
