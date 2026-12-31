@@ -334,6 +334,9 @@ class OrphanTests(unittest.TestCase):
 
     def test_a_program_that_only_reads_a_vite_log_is_not_a_dev_server(self):
         for args, status in (("tail -f /tmp/build.log", doctor.OK), ("tail -f /tmp/vite.log", doctor.OK),
+                             ("node /srv/vite-app/worker.js", doctor.OK), ("node /srv/.bin/vitest", doctor.OK),
+                             ("node /srv/my-vite", doctor.OK), ("npm exec vite@latest", doctor.WARN),
+                             ("node /srv/vite/bin/vite.js --host", doctor.WARN), ("vite --port 1", doctor.WARN),
                              ("node vite", doctor.WARN), ("pnpm dev", doctor.WARN),
                              ("python3 -m http.server", doctor.WARN)):
             with self.subTest(args=args):
