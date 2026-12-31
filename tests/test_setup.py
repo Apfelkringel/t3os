@@ -418,20 +418,21 @@ class HardwareWatchdogTests(unittest.TestCase):
     def test_a_watchdog_that_restarts_the_pc_is_not_loaded_again(self):
         unit = (STICK / "root/etc/systemd/system/hw-watchdog-load.service").read_text()
         with tempfile.TemporaryDirectory() as tmp:
+            state = str(Path(tmp, "t3os"))  # a PC with only /var/lib/t3box/done
             def commands(name):
                 return "".join(f"{line} || exit\n" for line in re.findall(rf"^{name}=-?(.*)$", unit, re.M))
             script = commands("ExecCondition") + commands("ExecStartPre") + commands("ExecStart")
-            stop = commands("ExecStop").replace("/var/lib/t3os", tmp)
+            stop = commands("ExecStop").replace("/var/lib/t3os", state)
             for name, code in (("modprobe", "echo loaded"), ("sleep", ":"), ("sync", ":")):
                 Path(tmp, name).write_text(f"#!/bin/sh\n{code}\n")
                 Path(tmp, name).chmod(0o755)
 
             def start():
-                return subprocess.run(["sh", "-c", script.replace("/var/lib/t3os", tmp)], text=True, stdout=subprocess.PIPE,
+                return subprocess.run(["sh", "-c", script.replace("/var/lib/t3os", state)], text=True, stdout=subprocess.PIPE,
                                       env={"PATH": f"{tmp}:{os.environ['PATH']}"}).stdout
             self.assertEqual(start(), "loaded\n")
             self.assertEqual(start(), "")  # the PC restarted before ExecStop
-            note = Path(tmp, "watchdog-try")
+            note = Path(state, "watchdog-try")
             os.utime(note, (note.stat().st_mtime + 400 * 86400,) * 2)  # written with a wrong clock
             self.assertEqual(start(), "")
             os.utime(note, (note.stat().st_mtime - 432 * 86400,) * 2)
