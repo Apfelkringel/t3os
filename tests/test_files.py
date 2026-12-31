@@ -231,7 +231,7 @@ class FileTests(unittest.TestCase):
             with (dpkg / "lock-frontend").open("w") as lock:
                 fcntl.lockf(lock, fcntl.LOCK_EX)
                 proc = subprocess.Popen(
-                    ["apt-get", "install", "-y", "t3os-test"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    ["apt-get", "-o", "quiet=0", "install", "-y", "t3os-test"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "APT_CONFIG": str(conf)})
                 self.addCleanup(proc.communicate)
                 self.addCleanup(proc.kill)
