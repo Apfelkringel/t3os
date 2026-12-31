@@ -300,7 +300,10 @@ def check(group: str, name: str, linux_only: bool = False):
 @check("boot", "unlock")
 def boot_unlock(box: Box) -> Result:
     if box.linux:
-        rows = map(str.split, run(["lsblk", "-nro", "TYPE,NAME"])[1].splitlines())
+        rc, out, _ = run(["lsblk", "-nro", "TYPE,NAME"])
+        rows = [line.split() for line in out.splitlines() if line.strip()]
+        if rc != 0 or not rows or any(len(row) != 2 for row in rows):
+            return WARN, "cannot read the disk list"
         opened = [row[1] for row in rows if row[:1] == ["crypt"]]
         if not opened:
             return OK, "no disk encryption"
@@ -309,18 +312,25 @@ def boot_unlock(box: Box) -> Result:
         # Boot also waits for each mount in fstab, whatever crypttab says about its disk.
         mounts = [line for line in map(str.split, read("/etc/fstab").splitlines()) if len(line) > 3 and line[0][0] != "#"]
         needed = {"/", box.fs(str(box.home))[1]} | {line[1] for line in mounts if not {"noauto", "nofail"} & set(line[3].split(","))}
+        incomplete = False
         for name in opened:
             key, options = at_boot.get(name, ["", ""])[:2]
             if key not in ("", "none", "-") or "tpm2-device=" in options:
                 continue
             # Boot does not wait for a backup drive that somebody opened, unless this PC runs from it.
             waits = name in at_boot and not {"noauto", "nofail"} & set(options.split(","))
-            mounted = run(["lsblk", "-no", "MOUNTPOINTS", f"/dev/mapper/{name}"])[1].splitlines()
-            if waits or needed & {mount.strip() for mount in mounted}:
+            rc, out, _ = run(["lsblk", "-no", "MOUNTPOINTS", f"/dev/mapper/{name}"])
+            if waits or needed & {mount.strip() for mount in out.splitlines()}:
                 return FAIL, "encrypted disk asks for a passphrase at every boot"
+            incomplete |= rc != 0
+        if incomplete:
+            return WARN, "cannot read every encrypted disk's mount points"
         return OK, "encrypted, and no disk asks for a passphrase at boot"
-    if "FileVault is On" in run(["fdesetup", "status"])[1]:
+    rc, out, _ = run(["fdesetup", "status"])
+    if "FileVault is On" in out:
         return FAIL, "FileVault is on: after any reboot, SSH stays locked until someone logs in at the screen"
+    if rc != 0 or "FileVault is Off" not in out:
+        return WARN, "cannot read the FileVault status"
     return OK, "FileVault off"
 
 

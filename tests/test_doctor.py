@@ -39,6 +39,19 @@ class RunTests(unittest.TestCase):
         self.assertTrue(started[0].stdout.closed and started[0].stderr.closed)
 
 class UnlockTests(unittest.TestCase):
+    def test_an_unknown_encryption_state_is_not_a_clean_boot(self):
+        for linux, reply in ((True, (None, "", "timeout")), (True, (0, "", "")), (True, (0, "crypt\n", "")),
+                             (True, (1, "disk sda\n", "")), (False, (1, "", "error")), (False, (0, "unknown", ""))):
+            with self.subTest(reply=reply), mock.patch.object(doctor, "run", return_value=reply):
+                self.assertEqual(doctor.boot_unlock(mock.Mock(linux=linux))[0], doctor.WARN)
+
+    def test_an_unreadable_mount_table_does_not_hide_a_second_disk_that_waits(self):
+        box = mock.Mock(linux=True, home=Path("/home/user"), fs=lambda path: ("ext4", "/"))
+        for other, expected in (("", doctor.WARN), ("crypt second\n", doctor.FAIL)):
+            replies = [(0, "crypt first\n" + other, ""), (1, "", ""), (0, "/\n", "")]
+            with mock.patch.object(doctor, "run", side_effect=replies), mock.patch.object(doctor, "read", return_value=""):
+                self.assertEqual(doctor.boot_unlock(box)[0], expected)
+
     def test_only_a_disk_that_asks_at_boot_fails(self):
         box = mock.Mock(linux=True, home=Path("/home/user"), fs=lambda path: ("btrfs", "/home"))
         for crypttab, mounts, status in (
