@@ -865,6 +865,27 @@ class ParserTests(unittest.TestCase):
                                  capture_output=True, text=True, check=True).stdout
             self.assertEqual(out.splitlines(), ["box box box: on box. Next, attic-pc-2 and [redacted]"] * 2, seed)
 
+    def test_authorization_headers_and_keys_with_a_slash(self):
+        clean = doctor.masker("box", {"attic"}, "octocat")
+        aws = "example/part" * 3
+        for text, expected in (
+                ("Authorization: Basic " + "example/part==", "Authorization: Basic [redacted]"),
+                ("curl -H 'authorization: bearer " + "abc123_def' https://example.com", "curl -H 'authorization: bearer [redacted]' https://example.com"),
+                ('{"Authorization": "Bearer ' + 'a.b~c"}', '{"Authorization": "Bearer [redacted]"}'),
+                ("AWS_SECRET_ACCESS_KEY=" + aws, "AWS_SECRET_ACCESS_KEY=[redacted]"),
+                ('"secretAccessKey": "' + aws + '"', '"secretAccessKey": "[redacted]"'),
+                ("aws_secret_access_key = " + aws, "aws_secret_access_key = [redacted]"),
+                ("key " + "sample/part" * 4 + "=", "key [redacted]")):
+            with self.subTest(expected=expected):
+                self.assertEqual(clean(text), expected)
+
+    def test_paths_and_branches_are_not_keys(self):
+        clean = doctor.masker("box", {"attic"}, "octocat")
+        for text in ("/usr/local/lib/python3/dist-packages/t3os/DesktopServer2/ToolRunner", "origin/feature/v2/fix-the-T3-Code-panel-on-26-04",
+                     "/Library/Application/Support/Xcode15/DerivedData/ModuleCache", "node/lib/node_modules/T3Code/server/WebSocket2/dist",
+                     "Authorization failed: the bearer of the key is unknown"):
+            self.assertEqual(clean(text), text)
+
     def test_mask_hides_private_keys_also_when_cut_off(self):
         clean = doctor.masker("box", {"attic"}, "octocat")
         mark = "-" * 5

@@ -1591,6 +1591,9 @@ def masker(box: str, names, user: str, private=()) -> Callable[[str], str]:
     rules = [(r"/(?:home|Users)/[^/\s'\",;]+", "~")]
     rules += [(word(text), "[redacted]") for text in sorted(private, key=len, reverse=True)]
     rules += [  # T3 Code's rules for secrets (apps/server/src/feedback/scrubFeedback.ts)
+        (r"""(?i)(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)[^\s"',;]+""", r"\1[redacted]"),
+        (r"""(?i)((?<![a-z0-9])secret[_-]?(?:access[_-]?)?key["']?\s*[:=]\s*["']?)[^\s"',;]+""", r"\1[redacted]"),
+        (r"(?i)(\bkey[ \t]+)[a-z0-9+/]{32,}={0,2}(?![\w/+-])", r"\1[redacted]"),
         (r"\b[a-zA-Z][\w+.-]*://[^\s/@]+@\S+", "[redacted]"),
         (r"\b(?:sk-|sk_live_|pk_live_|rk_live_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_|AIza|AKIA|ASIA"
          r"|tskey-)[\w-]{8,}", "[redacted]"),
