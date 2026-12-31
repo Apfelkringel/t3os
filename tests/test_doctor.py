@@ -206,11 +206,11 @@ class OomTests(unittest.TestCase):
         with mock.patch.object(doctor, "run") as run:
             for rc in (None, 1):
                 with self.subTest(rc=rc):
-                    run.side_effect = [(1, "", ""), (rc, "", "unavailable")]
+                    run.side_effect = [(1, "", ""), (0, "", ""), (rc, "", "unavailable")]
                     status, detail = doctor.jobs_oom(None)
                     self.assertEqual(status, doctor.WARN)
                     self.assertIn("systemd-oomd journal unavailable", detail)
-            run.side_effect = [(1, "", ""), (0, "", "")]
+            run.side_effect = [(1, "", ""), (0, "", ""), (0, "", "")]
             self.assertEqual(doctor.jobs_oom(None), (doctor.OK, "no OOM kills in 30 days"))
 
     def test_a_task_blocked_in_io_wait_is_reported(self):
@@ -226,6 +226,29 @@ class OomTests(unittest.TestCase):
             status, detail = doctor.jobs_oom(None)
         self.assertEqual(status, doctor.WARN)
         self.assertIn("jbd2/dm-0-8 blocked for over 122s", detail)
+
+    def test_silent_nonzero_kernel_journal_lookup_warns_while_empty_success_is_ok(self):
+        def fake_run(grep_reply, plain_reply, oomd_reply=(0, "", "")):
+            def run(cmd, **kwargs):
+                if "systemd-oomd" in cmd:
+                    return oomd_reply
+                if "--grep" in cmd:
+                    return grep_reply
+                return plain_reply
+            return run
+
+        for name, grep_reply, plain_reply, expected in (
+            ("silent_rc1", (1, "", ""), (1, "", ""), doctor.WARN),
+            ("silent_rc2", (2, "", ""), (0, "", ""), doctor.WARN),
+            ("fallback_silent_rc1", (1, "", "Compiled without PCRE2"), (1, "", ""), doctor.WARN),
+            ("empty_grep_success", (1, "", ""), (0, "", ""), doctor.OK),
+            ("empty_fallback_success", (1, "", "Compiled without PCRE2"), (0, "", ""), doctor.OK),
+        ):
+            with self.subTest(case=name), mock.patch.object(doctor, "run", side_effect=fake_run(grep_reply, plain_reply)):
+                status, detail = doctor.jobs_oom(None)
+                self.assertEqual(status, expected, detail)
+                if expected == doctor.WARN:
+                    self.assertIn("kernel journal unavailable", detail)
 
 
 class WatchdogTests(unittest.TestCase):
