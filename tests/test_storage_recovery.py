@@ -138,6 +138,12 @@ echo published
         rsync = shutil.which("rsync")
         if not rsync:
             self.skipTest("requires rsync")
+        probe = subprocess.run(
+            [rsync, "-n", "-aHAX", "--ignore-existing", f"{source}/.", f"{target}/"],
+            capture_output=True, timeout=30,
+        )
+        if probe.returncode == 1:
+            self.skipTest("requires rsync with -aHAX support")
         copied = self.run_storage(body, copier=rsync)
         self.assertEqual(copied.returncode, 0, copied.stderr)
         self.assertEqual(copied.stdout.splitlines(), ["unmounted", "published"])

@@ -338,15 +338,16 @@ class StageTests(unittest.TestCase):
             (tmp / "id.pub").write_text("ssh-ed25519 AAAA test\n")
             # The first download comes after staging. Stop the build there.
             bin_dir.mkdir()
-            (bin_dir / "curl").write_text("#!/bin/sh\nexit 1\n")
-            (bin_dir / "curl").chmod(0o755)
+            for tool in ("curl", "xorriso"):
+                (bin_dir / tool).write_text("#!/bin/sh\nexit 1\n")
+                (bin_dir / tool).chmod(0o755)
             (tmp / "base.iso").write_bytes(b"ubuntu")
             env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp), "BASE_ISO": str(tmp / "base.iso"),
                    "T3OS_USER": "tester", "T3OS_HOME": str(tmp / "keys"), "SSH_KEYS_FILE": str(tmp / "id.pub")}
-            subprocess.run(["bash", "-c", 'umask 077; chmod -R go= "$1/root"; exec "$1/build.sh"', "stage", stick],
-                           env=env, capture_output=True)
+            result = subprocess.run(["bash", "-c", 'umask 077; chmod -R go= "$1/root"; exec "$1/build.sh"', "stage", stick],
+                                    env=env, capture_output=True, text=True)
             stage = stick / ".cache/stage/t3os"
-            self.assertTrue((stage / "debs").is_dir(), "the build stopped before the downloads")
+            self.assertTrue((stage / "debs").is_dir(), result.stderr or "the build stopped before the downloads")
             mode = lambda path: path.stat().st_mode & 0o777
             guide = stage / "root/usr/local/share/t3os/guide"
             for path in [stage / "root", *(stage / "root").rglob("*")]:
