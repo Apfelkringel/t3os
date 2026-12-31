@@ -502,12 +502,15 @@ def type_with_spare_keys(text: str) -> None:
     # The screen can outlive a process killed while typing. X11 uses the first four
     # keysyms for its two groups. Mark the fifth so the next process can reuse our
     # keys without taking any of the user's. Free them all even after a shorter text.
-    keymap = run("xmodmap", "-pke").decode()
+    # Read the XTEST keyboard directly: TigerVNC fills temporary keys on the master
+    # keyboard that vanish on the first XTEST key, hiding XTEST's free keys.
+    keymap = keyboard("spare-keys", TYPING_MARK).decode()
     borrowed = re.findall(rf"^keycode +(\d+) = (?:\S+ ){{4}}{TYPING_MARK}$", keymap, re.M)
-    spare = borrowed + re.findall(r"^keycode +(\d+) =\s*$", keymap, re.M)
+    free = re.findall(r"^keycode +(\d+) =\s*$", keymap, re.M)
+    spare = sorted(dict.fromkeys(borrowed + free), key=int)
     if not spare:
         raise RuntimeError("this screen has no spare keys for characters outside ASCII")
-    used = len(borrowed)
+    used = 0
     try:
         while text:
             extra = list(dict.fromkeys(c for c in text if c > "\x9f"))
@@ -521,7 +524,9 @@ def type_with_spare_keys(text: str) -> None:
                 time.sleep(KEYS_WAIT)  # also after a stop, because the app still reads the last keys
             text = text[end:]
     finally:
-        set_keys(spare, [""] * used)  # Openbox is busy for a while after each key, also an unused one
+        clear = sorted(set(borrowed) | set(spare[:used]), key=int)
+        if clear:
+            set_keys(clear, [""] * len(clear))  # Openbox is busy for a while after each key, also an unused one
 
 
 @tool

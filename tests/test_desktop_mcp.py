@@ -237,10 +237,12 @@ class DesktopMcpTests(unittest.TestCase):
         calls = []
 
         def run(*args: str, timeout: float = 30) -> bytes:
-            if args[:3] == (sys.executable, "-IS", str(KEYBOARD)):
+            if args[:4] == (sys.executable, "-IS", str(KEYBOARD), "clear-caps"):
                 return b""
             calls.append(args)
-            return b"keycode   8 =\nkeycode  38 = a A a A\nkeycode  97 =\n" if args[1] == "-pke" else b""
+            if args[:4] == (sys.executable, "-IS", str(KEYBOARD), "spare-keys"):
+                return b"keycode   8 =\nkeycode  38 = a A a A\nkeycode  97 =\n"
+            return b""
 
         with mock.patch.object(server, "run", run), mock.patch.object(server, "KEYS_WAIT", 0):
             server.type_text("plain")
@@ -272,11 +274,33 @@ class DesktopMcpTests(unittest.TestCase):
         with mock.patch.object(server, "run", return_value=keys) as run, mock.patch.object(server, "KEYS_WAIT", 0):
             self.assertEqual(server.type_text("再"), "ok")
         self.assertEqual(run.call_args_list, [
-            mock.call("xmodmap", "-pke"),
+            mock.call(sys.executable, "-IS", str(KEYBOARD), "spare-keys", server.TYPING_MARK, timeout=10),
             mock.call("xmodmap", "-e", "keycode 8 = U518D NoSymbol NoSymbol NoSymbol 0x10005433"),
             mock.call(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10),
             mock.call("xdotool", "type", "--delay", mock.ANY, "--", "再", timeout=mock.ANY),
             mock.call("xmodmap", "-e", "keycode 8 = ", "-e", "keycode 97 = ")])
+
+    def test_spare_keys_use_lowest_xtest_keycodes_and_still_clear_higher_borrowed_keys(self):
+        server = load_server()
+        server.SHARED_DISPLAY = None
+        keys = (b"keycode   8 =\n"
+                b"keycode  97 = _ _ _ _ 0x10005433\n")
+        with mock.patch.object(server, "run", return_value=keys) as run, mock.patch.object(server, "KEYS_WAIT", 0):
+            self.assertEqual(server.type_text("ч"), "ok")
+        self.assertEqual(run.call_args_list, [
+            mock.call(sys.executable, "-IS", str(KEYBOARD), "spare-keys", server.TYPING_MARK, timeout=10),
+            mock.call("xmodmap", "-e", "keycode 8 = U0447 NoSymbol NoSymbol NoSymbol 0x10005433"),
+            mock.call(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10),
+            mock.call("xdotool", "type", "--delay", mock.ANY, "--", "ч", timeout=mock.ANY),
+            mock.call("xmodmap", "-e", "keycode 8 = ", "-e", "keycode 97 = ")])
+
+    def test_typing_outside_ascii_fails_when_xtest_has_no_spare_keys(self):
+        server = load_server()
+        server.SHARED_DISPLAY = None
+        with mock.patch.object(server, "run", return_value=b"") as run:
+            with self.assertRaisesRegex(RuntimeError, "no spare keys"):
+                server.type_text("café")
+        run.assert_called_once_with(sys.executable, "-IS", str(KEYBOARD), "spare-keys", server.TYPING_MARK, timeout=10)
 
     def test_keyboard_and_mouse_wait_for_each_other(self):
         server = load_server()
@@ -930,6 +954,70 @@ class DesktopMcpTests(unittest.TestCase):
             mock.call(0x1234, helper.XKB_USE_CORE_KBD, helper.LOCK_MASK, helper.LOCK_MASK),
         ])
         self.assertIn("usr/local/lib/t3os/x11_keyboard.py", (SERVER.parents[5] / "desktop.sh").read_text())
+
+    def test_x11_keyboard_helper_reads_xtest_spare_keys_and_ignores_foreign_bindings(self):
+        helper = load_module("x11_keyboard", KEYBOARD)
+        mark = 0x10005433
+        # Build synthetic XKB map for keycodes 8..12:
+        # 8: free (0 groups), 9: foreign ('a', 'A'), 10: borrowed width=2 (é), 11: borrowed width=1 (再),
+        # 12: foreign with 3 groups whose group 2 is NOT our mark.
+        syms_list = [
+            0x61, 0x41,                                    # kc 9 (offset 0, g=1, w=2)
+            0xE9, 0xC9, 0xE9, 0xC9, mark, 0,               # kc 10 (offset 2, g=3, w=2)
+            0x100518D, 0x100518D, mark,                    # kc 11 (offset 8, g=3, w=1)
+            0x62, 0x42, 0x62, 0x42, 0x63, 0,               # kc 12 (offset 11, g=3, w=2)
+        ]
+        syms_arr = (helper.ctypes.c_ulong * len(syms_list))(*syms_list)
+        ksm = (helper.XkbSymMapRec * 13)()
+        ksm[9] = helper.XkbSymMapRec(group_info=1, width=2, offset=0)
+        ksm[10] = helper.XkbSymMapRec(group_info=3, width=2, offset=2)
+        ksm[11] = helper.XkbSymMapRec(group_info=3, width=1, offset=8)
+        ksm[12] = helper.XkbSymMapRec(group_info=3, width=2, offset=11)
+        cmap = helper.XkbClientMapRec(num_syms=len(syms_list), syms=syms_arr, key_sym_map=ksm)
+        desc = helper.XkbDescRec(min_key_code=8, max_key_code=12, map=helper.ctypes.pointer(cmap))
+
+        devices = (helper.XIDeviceInfo * 3)(
+            helper.XIDeviceInfo(deviceid=3, name=b"Virtual core keyboard", use=2),
+            helper.XIDeviceInfo(deviceid=11, name=b"Virtual core XTEST keyboard", use=helper.XI_SLAVE_KEYBOARD),
+            helper.XIDeviceInfo(deviceid=12, name=b"TigerVNC keyboard", use=helper.XI_SLAVE_KEYBOARD),
+        )
+        fake_x11 = mock.MagicMock()
+        fake_x11.XOpenDisplay.return_value = 0x1234
+        fake_x11.XkbGetMap.return_value = helper.ctypes.pointer(desc)
+
+        fake_xi = mock.MagicMock()
+
+        def query_dev(_d, _dev_id, n_ptr):
+            n_ptr._obj.value = 3
+            return devices
+
+        fake_xi.XIQueryDevice.side_effect = query_dev
+
+        def fake_cdll(name):
+            return fake_x11 if name == "libX11.so.6" else fake_xi
+
+        with mock.patch.object(helper.ctypes, "CDLL", side_effect=fake_cdll):
+            lines = helper.spare_keys(mark, "0x10005433")
+        self.assertEqual(lines, [
+            "keycode   8 =",
+            "keycode  10 = _ _ _ _ 0x10005433",
+            "keycode  11 = _ _ _ _ 0x10005433",
+        ])
+        fake_x11.XkbGetMap.assert_called_once_with(0x1234, helper.XKB_KEY_SYMS_MASK, 11)
+        fake_xi.XIFreeDeviceInfo.assert_called_once()
+        fake_x11.XkbFreeKeyboard.assert_called_once()
+
+        # Without libXi.so.6, fall back to XkbUseCoreKbd rather than crashing.
+        fake_x11.XkbGetMap.reset_mock()
+
+        def no_xi(name):
+            if name == "libXi.so.6":
+                raise OSError("missing libXi")
+            return fake_x11
+
+        with mock.patch.object(helper.ctypes, "CDLL", side_effect=no_xi):
+            self.assertEqual(len(helper.spare_keys(mark, "0x10005433")), 3)
+        fake_x11.XkbGetMap.assert_called_once_with(0x1234, helper.XKB_KEY_SYMS_MASK, helper.XKB_USE_CORE_KBD)
 
     def test_a_folder_in_tmp_from_another_account_is_refused(self):
         spec = importlib.util.spec_from_file_location("desktop_mcp", SERVER)
