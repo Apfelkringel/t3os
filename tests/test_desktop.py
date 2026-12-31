@@ -460,6 +460,9 @@ class SpaceDaemonTests(unittest.TestCase):
         self.assertEqual(run(first, custom), ["--start-maximized", custom, "http://a/"])
         self.assertEqual(run(first, CHROME_USER_DATA_DIR="/mine"), default)
         self.assertEqual(run(first, "--headless=new"), ["--headless=new", "http://a/"])
+        for arg in ("/tmp/a --headless.html", "/tmp/b --window-size=3", "/tmp/c --user-data-dir=x"):
+            self.assertEqual(run(first, arg), [*run(first)[:-1], arg, "http://a/"])
+        self.assertEqual(run(first, "--", "--headless"), [*run(first)[:-1], "--", "--headless", "http://a/"])
         with mock.patch.object(self.space.shutil, "rmtree"):  # the folder stays
             spaces.destroy(a)
         self.assertEqual(run(first), default)  # xvfb-run can use the number now
