@@ -239,6 +239,14 @@ systemctl() {
                     self.assertEqual(os.readlink(user / units[-1]), "/dev/null")
                 self.assertIn("notes \U0001F6A8", (root / "etc/codex/managed_config.toml").read_text(encoding="utf-8"))
 
+    def test_chrome_has_the_memory_limit_of_its_screen(self):
+        # Chrome moves itself into app-com.google.Chrome-<pid>.scope, outside t3os-space-N.slice.
+        screen, chrome = (re.findall(r"^Memory\w+=.+$", (ROOT / f"etc/systemd/user/{unit}.d/90-limit.conf").read_text(), re.M)
+                          for unit in ("t3os-space-.slice", "app-com.google.Chrome-.scope"))
+        self.assertEqual(chrome, screen)
+        self.assertEqual(len(chrome), 2)
+        self.assertIn("app-com.google.Chrome-.scope.d/90-limit.conf", (STICK / "desktop.sh").read_text())
+
     def test_setup_does_not_take_our_chrome_wrapper_for_chrome(self):
         setup = (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text()
         self.assertNotRegex(setup, r"command -v google-chrome\b(?!-stable)")

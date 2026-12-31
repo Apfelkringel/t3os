@@ -49,6 +49,7 @@ COPYFILE_DISABLE=1 tar -C "$here/root" -cf - \
   etc/gtk-3.0/settings.ini etc/gtk-4.0/settings.ini usr/share/glib-2.0/schemas/90_t3os.gschema.override \
   usr/local/share/dbus-1/services/org.freedesktop.portal.Desktop.service \
   usr/local/share/applications etc/xdg/t3os/openbox-menu.xml \
+  etc/systemd/user/app-com.google.Chrome-.scope.d/90-limit.conf \
   etc/systemd/user/t3os-space-.slice.d/90-limit.conf usr/local/bin/t3os-space \
   etc/systemd/user/t3os-spaced.service \
   usr/local/sbin/t3os-desktop-setup usr/local/lib/t3os/packages.sh usr/local/bin/t3os etc/codex/hooks.json \
