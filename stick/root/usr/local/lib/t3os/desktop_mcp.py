@@ -534,6 +534,8 @@ def key(keys: str) -> str:
     For keys in order, use "ctrl+a BackSpace"."""
     # xdotool knows ASCII punctuation only by name: it drops the last "+" of "ctrl++" and refuses "ctrl+-" and "ctrl+/".
     keys = re.sub(r"(?<![^\s+])(?![a-zA-Z0-9])[!-~](?!\S)", lambda sign: f"U{ord(sign[0]):04X}", keys)
+    keys = re.sub(r"\bKP_([0-9])\b", r"\1", keys)
+    keys = re.sub(r"\bKP_Decimal\b", "period", keys)
     with action("No key was pressed."):
         run("xdotool", "key", "--", *without_alt(keys).split())
     return told()

@@ -719,6 +719,12 @@ class DesktopMcpTests(unittest.TestCase):
         self.assertEqual(calls, [("xdotool", "key", "--", "ctrl+U002B", "U002B", "ctrl+U002D", "ctrl+U002F",
                                   "ctrl+shift+U002B", "ctrl+a", "Page_Down", "€")])
 
+    def test_keypad_digits_do_not_toggle_num_lock(self):
+        server = load_server()
+        with mock.patch.object(server, "run") as run:
+            server.key("KP_7 ctrl+KP_0 KP_Decimal KP_Home")
+        run.assert_called_once_with("xdotool", "key", "--", "7", "ctrl+0", "period", "KP_Home")
+
     def test_a_folder_in_tmp_from_another_account_is_refused(self):
         spec = importlib.util.spec_from_file_location("desktop_mcp", SERVER)
         server = importlib.util.module_from_spec(spec)
