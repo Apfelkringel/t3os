@@ -19,12 +19,27 @@ trap 'rm -rf "$tmp"' EXIT
 # Address and label of every candidate, one per line.
 # The macOS app has the CLI inside it, and does not put it in PATH.
 ts=$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
-if [[ ${1:-} != --lan && -x $ts ]]; then
-  "$ts" status --json 2>/dev/null | python3 -c '
-import json, sys
-for p in (json.load(sys.stdin).get("Peer") or {}).values():
-    if p.get("Online") and p.get("TailscaleIPs"):
-        print(p["TailscaleIPs"][0], "tailscale", p.get("HostName", "?"))' >>"$tmp/candidates" || true
+if [[ ${1:-} != --lan && -x $ts ]] && command -v python3 >/dev/null; then
+  python3 - "$ts" >>"$tmp/candidates" <<'PY'
+import ipaddress, json, subprocess, sys
+try:
+    reply = subprocess.run([sys.argv[1], "status", "--json"], capture_output=True, timeout=5, check=True)
+    state = json.loads(reply.stdout)
+except (OSError, ValueError, subprocess.SubprocessError):
+    sys.exit()
+peers = state.get("Peer") if isinstance(state, dict) else None
+if isinstance(peers, dict):
+    for peer in peers.values():
+        if not isinstance(peer, dict) or not peer.get("Online"):
+            continue
+        ips = peer.get("TailscaleIPs")
+        if isinstance(ips, list) and ips and isinstance(ips[0], str):
+            try:
+                ipaddress.ip_address(ips[0])
+            except ValueError:
+                continue
+            print(ips[0], "tailscale", " ".join(str(peer.get("HostName", "?")).split()))
+PY
 fi
 # Without a route there is no LAN to ask, but the Tailscale peers are still candidates.
 if [[ $(uname -s) == Darwin ]]; then
@@ -44,4 +59,5 @@ awk '{ print $1 }' "$tmp/candidates" | sort -u |
   ssh-keyscan -T 3 -t ed25519 -f - 2>/dev/null | awk -v k="$want" '$3 == k { print $1 }' |
   sort -u >"$tmp/found" || true # it fails when no host answers
 [[ -s $tmp/found ]] || { echo "find: no t3os box yet. The box's screen shows its address; try ssh <user>@<address>" >&2; exit 1; }
-grep -F -w -f "$tmp/found" "$tmp/candidates" | sort -u -k1,1
+awk 'NR == FNR { found[$1]; next } $1 in found { print; matched=1 } END { exit !matched }' \
+  "$tmp/found" "$tmp/candidates" | sort -u -k1,1
