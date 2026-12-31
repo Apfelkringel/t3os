@@ -26,6 +26,7 @@ import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import pwd
@@ -37,6 +38,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, NamedTuple, Optional, Tuple
@@ -117,24 +119,47 @@ class Copy(NamedTuple):
     read: Callable[[str], Optional[str]]
 
 
+def snapshot(read: Callable[[str], Optional[str]]) -> Copy:
+    """Keep the text for the whole call, even if another session replaces the guide."""
+    files = {name: read(name) for name in ("VERSION", "docs/guide.txt", "UPDATING.md")}
+    copy = Copy(parse_version(files["VERSION"] or ""), files.get)
+    sources = topics(copy)
+    if not sources or not (files["UPDATING.md"] or "").strip():
+        return Copy(None, {}.get)
+    for _, source, _ in sources:
+        name, _, anchor = source.partition("#")
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            return Copy(None, {}.get)
+        if name not in files:
+            files[name] = read(name)
+        body = files[name] or ""
+        if not (section(body, anchor) if anchor else body.strip()):
+            return Copy(None, {}.get)
+    return copy
+
+
 def folder(path: Path) -> Copy:
     def read(name: str) -> Optional[str]:
         try:
-            return (path / name).read_text()
-        except OSError:
+            return (path / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
             return None
-    return Copy(parse_version(read("VERSION") or ""), read)
+    return snapshot(read)
 
 
-def tarball(path: Path) -> Copy:
-    def read(name: str) -> Optional[str]:
-        try:
-            with tarfile.open(path) as tar:
-                member = tar.extractfile("t3os/" + name)
-                return member.read(2_000_000).decode(errors="replace") if member else None
-        except (KeyError, OSError, EOFError, tarfile.TarError):
-            return None
-    return Copy(parse_version(read("VERSION") or ""), read)
+def tarball(source: Path | bytes) -> Copy:
+    try:
+        with (io.BytesIO(source) if isinstance(source, bytes) else source.open("rb")) as file, \
+                tarfile.open(fileobj=file) as tar:
+            def read(name: str) -> Optional[str]:
+                member = tar.getmember("t3os/" + name)
+                if member.isfile() and member.size <= 2_000_000:
+                    with tar.extractfile(member) as content:
+                        return content.read().decode()
+                return None
+            return snapshot(read)
+    except (KeyError, OSError, EOFError, ValueError, tarfile.TarError, zlib.error):
+        return Copy(None, {}.get)
 
 
 def prune_guides(newest: Release, *, keep_older: bool) -> None:
@@ -157,27 +182,28 @@ def newest_copy(newest: Optional[Release]) -> Tuple[Copy, str]:
     if newest:
         path = newest.archive()
         current = installed if installed.release == newest else tarball(path)
-        if current.release != newest:
-            part = path.with_suffix(f".{os.getpid()}")
-            status, body = curl(f"{RELEASES}/download/v{newest.version}/t3os.tar.gz", 20)
-            note = f"The file of release {newest.version} did not download. "
-            if status == 200:
+        if current.release == newest:
+            prune_guides(newest, keep_older=False)
+            return current, ""
+        status, body = curl(f"{RELEASES}/download/v{newest.version}/t3os.tar.gz", 20)
+        note = f"The file of release {newest.version} did not download. "
+        if status == 200:
+            current = tarball(body)
+            if current.release == newest:
+                part = path.with_suffix(f".{os.getpid()}")
                 try:
                     CACHE.mkdir(parents=True, exist_ok=True)
                     part.write_bytes(body)
-                    if tarball(part).release == newest:
-                        part.replace(path)
-                        current = tarball(path)
-                    else:
-                        part.unlink()
-                        note = f"The file of release {newest.version} does not match its VERSION, so it was not used. "
-                except OSError as error:  # a full disk, or a sandbox that cannot write here
+                    part.replace(path)
+                except OSError as error:
                     with contextlib.suppress(OSError):
                         part.unlink()
-                    note = f"The file of release {newest.version} could not be saved: {error.strerror}. "
-        prune_guides(newest, keep_older=current.release != newest)
-        if current.release == newest:
-            return current, ""
+                    prune_guides(newest, keep_older=True)
+                    return current, f"The file of release {newest.version} could not be saved: {error.strerror}. "
+                prune_guides(newest, keep_older=False)
+                return current, ""
+            note = f"The file of release {newest.version} is incomplete or does not match its VERSION, so it was not used. "
+        prune_guides(newest, keep_older=True)
     # Check again: a withdrawn release stays in a cache that cannot be written.
     saved = [copy for copy in map(tarball, CACHE.glob("t3os-*.tar.gz")) if copy.release
              and (not newest or number(copy.release.version) < number(newest.version))]

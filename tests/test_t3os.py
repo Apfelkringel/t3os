@@ -170,6 +170,38 @@ class ReleaseTests(CommandTests):
         self.assertIn("advice from 0.0.1", self.run_command("guide", "catches")[1])
         self.assertEqual(self.server.asked, ["/releases/latest/download/VERSION"])
 
+    def test_partial_or_unreadable_install_uses_the_matching_archive(self):
+        self.publish(OLD)
+        t3os.CACHE.mkdir()
+        OLD.archive().write_bytes(pack(release_files(OLD)))
+        for file in ("README.md", "docs/guide.txt", "VERSION"):
+            (t3os.GUIDE / file).write_bytes(b"\xff")
+            code, out = self.run_command("guide", "catches")
+            self.assertEqual(code, 0, out)
+            self.assertIn("advice from 0.0.1", out)
+        self.assertEqual(self.server.asked, ["/releases/latest/download/VERSION"] * 3)
+
+    def test_reading_a_guide_survives_a_concurrent_refresh(self):
+        self.publish(NEW)
+        first, _ = t3os.newest_copy(NEW)
+        self.publish(NEXT)
+        t3os.newest_copy(NEXT)
+        self.assertFalse(NEW.archive().exists())
+        self.assertEqual(first.read("README.md"), release_files(NEW)["README.md"])
+
+    def test_incomplete_download_never_evicts_the_only_offline_guide(self):
+        t3os.CACHE.mkdir()
+        NEW.archive().write_bytes(pack(release_files(NEW)))
+        for missing in ("docs/guide.txt", "README.md", "UPDATING.md"):
+            with self.subTest(missing=missing):
+                self.publish(NEXT, **{missing: "# wrong section" if missing == "README.md" else ""})
+                code, out = self.run_command("guide", "catches")
+                self.assertEqual(code, 0, out)
+                self.assertIn("advice from 0.0.2", out)
+                self.assertTrue(NEW.archive().exists())
+                self.server.files.clear()
+                self.assertIn("advice from 0.0.2", self.run_command("guide", "catches")[1])
+
     def test_the_guide_never_falls_back_to_a_withdrawn_release(self):
         for cached, latest, download, expected in (
                 (NEXT, NEW, True, NEW),
@@ -204,7 +236,8 @@ class ReleaseTests(CommandTests):
                     code, out = self.run_command(*command)
                     self.assertEqual(code, 0, out)
                     self.assertIn(f"The file of release 0.0.2 could not be saved: {problem}.", out)
-                    self.assertIn("rom t3os 0.0.1 (aaaaaaa)", out)
+                    self.assertIn("rom t3os 0.0.2 (bbbbbbb)", out)
+                    self.assertIn("steps from 0.0.2" if command[0] == "update" else "advice from 0.0.2", out)
 
     def test_a_failed_download_is_not_a_failed_save(self):
         self.publish(NEW)
@@ -226,7 +259,12 @@ class ReleaseTests(CommandTests):
                         mock.patch.object(Path, "unlink", side_effect=denied):
                     out = self.run_command("guide", "catches")[1]
                 self.assertIn("could not be saved: Permission denied.", out)
-                self.assertIn(f"From t3os {expected}.", out)
+                self.assertIn(f"From t3os {NEXT if cached == NEW else NEW}.", out)
+                self.assertTrue(cached.archive().exists())
+                # The fresh download is available only in memory. A failed retry still needs the old copy.
+                self.server.files.pop(f"/releases/download/v{NEXT.version if cached == NEW else NEW.version}/t3os.tar.gz")
+                with mock.patch.object(Path, "unlink", side_effect=denied):
+                    self.assertIn(f"From t3os {expected}.", self.run_command("guide", "catches")[1])
 
     def test_a_new_release_can_add_a_topic(self):
         self.publish(NEW, **{"docs/guide.txt": "# note\nfans  docs/fans.md  Loud fans\n", "docs/fans.md": "clean them"})
