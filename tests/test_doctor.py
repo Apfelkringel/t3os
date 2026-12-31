@@ -879,7 +879,18 @@ class GitTmpPacksTests(unittest.TestCase):
             with mock.patch.object(doctor.time, "time", side_effect=tick), \
                     mock.patch.object(doctor.time, "monotonic", side_effect=tick):
                 status, detail = doctor.limits_git_tmp_packs(self._box(home))
-        self.assertEqual((status, detail), (doctor.OK, "1 leftover packs"))
+        self.assertEqual(status, doctor.WARN)
+        self.assertIn("1 leftover", detail)
+        self.assertIn("incomplete", detail)
+
+    def test_deadline_before_the_first_repo_never_reports_a_clean_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self._add_pack(home / "code", "tmp_pack_leftover", 100)
+            with mock.patch.object(doctor.time, "monotonic", side_effect=[0, 11, 12]):
+                status, detail = doctor.limits_git_tmp_packs(self._box(home))
+        self.assertEqual(status, doctor.WARN)
+        self.assertIn("incomplete", detail)
 
     def test_a_last_level_folder_without_a_repository_is_not_read(self):
         with tempfile.TemporaryDirectory() as tmp:

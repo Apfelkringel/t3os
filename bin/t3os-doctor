@@ -1333,6 +1333,7 @@ def limits_git_tmp_packs(box: Box) -> Result:
     count = size = 0
     seen = set()
     deadline = time.monotonic() + 10
+    incomplete = False
     roots = []
     for name in CODE_ROOTS:
         base = box.home / name
@@ -1347,6 +1348,7 @@ def limits_git_tmp_packs(box: Box) -> Result:
     for pass_roots in (roots, deferred):
         for start, start_depth, defer_repo in pass_roots:
             if time.monotonic() > deadline:
+                incomplete = True
                 break
             for dirpath, dirs, _ in os.walk(start):
                 has_git = ".git" in dirs
@@ -1371,7 +1373,11 @@ def limits_git_tmp_packs(box: Box) -> Result:
                 else:
                     dirs[:] = kids
                 if time.monotonic() > deadline:
+                    incomplete = True
                     break
+    if incomplete:
+        detail = f"{count} leftover git tmp_pack files, {gb(size)}. " if count else ""
+        return (FAIL if size > 50e9 else WARN), detail + "scan incomplete after 10s"
     if size < 1e9:
         return OK, f"{count} leftover packs" if count else ""
     return (FAIL if size > 50e9 else WARN), f"{count} leftover git tmp_pack files, {gb(size)}"
