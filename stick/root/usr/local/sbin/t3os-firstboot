@@ -133,10 +133,10 @@ tailscale_join() {
 # After an install with the package layer (stick/layer.sh), most of this is there already, and
 # apt gets only what is newer.
 packages() {
-  "${apt[@]}" purge --auto-remove "${unwanted_packages[@]}"
-  update-grub
   add_github_source
   "${apt[@]}" update
+  "${apt[@]}" purge --auto-remove "${unwanted_packages[@]}"
+  update-grub
   "${apt[@]}" full-upgrade
   "${apt[@]}" install "${base_packages[@]}"
   "${apt[@]}" install "$kernel_package"
@@ -217,6 +217,16 @@ repair_packages() {
   "${apt[@]}" --fix-broken install || true
 }
 
+check_packages() {
+  local audit
+  audit=$(dpkg --audit)
+  if [[ -n $audit ]]; then
+    echo "$audit" >&2
+    return 1
+  fi
+  "${apt[@]}" check
+}
+
 # Tells us that one more install finished, and nothing about the PC or its owner. This is
 # all of it, see docs/security.md. The ID is the time and a random number, because the
 # server wants a UUID of version 7. One try, also when somebody runs first boot again: a
@@ -274,6 +284,8 @@ try_step codex "installing Codex"
 try_step t3code "installing T3 Code"
 ! kill -0 "$tools" 2>/dev/null || status "installing dev tools (slow)"
 if wait "$tools"; then finished+=("installing dev tools"); else failed+=(tools); fi
+current=check_packages
+check_packages
 # Try the failed steps again for 10 minutes. Then finish without them. Not a number of
 # tries: a firewall that drops packets makes each try minutes long.
 [[ -e $state/retry ]] || touch "$state/retry"

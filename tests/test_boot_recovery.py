@@ -64,3 +64,40 @@ exit "$rc"
                     self.assertEqual(r.returncode == 0, expected, r.stderr)
                     request = (self.root / "request").read_text().splitlines()[-1]
                     self.assertRegex(request, r"--max-time [1-9]\d*")
+
+    def test_packages_refresh_their_own_lists_before_purge(self):
+        body = r"""
+apt=(pkg)
+unwanted_packages=(unused)
+base_packages=(standard)
+kernel_package=linux
+pkg() {
+  echo "$1"
+  case $1 in update) touch lists ;; purge) [[ -f lists ]] ;; esac
+}
+add_github_source() { :; }
+update-grub() { :; }
+ln() { :; }
+""" + section("packages() {", "# A PATH") + "packages"
+        result = self.boot(body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["update", "purge", "full-upgrade", "install", "install"])
+
+    def test_old_step_stamps_do_not_hide_unrepaired_packages(self):
+        body = r"""
+apt=(pkg)
+pkg() { [[ $1 == check ]] && return "$check"; return 100; }
+dpkg() { [[ $1 == --audit ]] || return 1; echo "$message"; return "$rc"; }
+dpkg-query() { :; }
+paste() { cat; }
+sort() { cat; }
+awk() { cat; }
+""" + section("repair_packages() {", "# Tells us") + "repair_packages\n" + section(
+            'if wait "$tools"', "# Try the failed steps").split("\n", 1)[1] + "echo finished"
+        (self.root / "packages.done").touch()
+        for message, rc, check in (("", "0", "0"), ("broken", "0", "0"), ("", "2", "0"), ("", "0", "100")):
+            with self.subTest(message=message, rc=rc, check=check):
+                result = self.boot(body, rc=rc, check=check, message=message)
+                ok = not message and rc == check == "0"
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                self.assertEqual("finished" in result.stdout, ok)

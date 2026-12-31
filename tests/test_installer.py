@@ -441,6 +441,7 @@ desktop() { echo ran >>desktop.runs; touch desktop.up; wait_for tools.up; }
 claude() { [[ -e online ]] || { echo no claude; false; }; }
 codex() { :; }
 t3code() { :; }
+check_packages() { :; }
 finished=(start)  # the Bash of macOS cannot expand an empty array
 """ + lanes + r"""
 echo "finished: ${finished[*]}"
