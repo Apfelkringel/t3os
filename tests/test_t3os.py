@@ -812,8 +812,9 @@ class DoctorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as project:
             Path(project, "types.py").touch()
             os.chdir(project)
-            result = doctor.check_host("local", "import json\nprint('T3RESULT {}')")
-        self.assertEqual(result, {"name": "local"})
+            checks = {"boot.clock": {"status": "ok", "detail": "test"}}
+            result = doctor.check_host("local", f"import json\nprint('T3RESULT', json.dumps(dict(checks={checks!r})))")
+        self.assertEqual(result, {"name": "local", "checks": checks})
 
     def test_the_ssh_probe_does_not_import_files_of_the_home_folder(self):
         self.assertTrue(doctor.probe_command("box")[-1].startswith("cd /"))
