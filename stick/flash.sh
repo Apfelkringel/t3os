@@ -14,16 +14,26 @@
 # can follow it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-isos=("$here"/.cache/t3os-*.iso) # build.sh keeps only the newest
-iso=${ISO:-${isos[0]}}
 status=$here/.cache/flash.status
 disk=${1:?usage: flash.sh diskN (macOS) or sdX (Linux)}
 mkdir -p "$here/.cache"
+# The shell keeps the lock until the last writer of flash.status exits.
+exec 9>>"$here/.cache/flash.lock"
+python3 -I -c '
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("Another flash is in progress. See .cache/flash.status.")
+'
 echo "started $disk $(date +%T)" >"$status"
 trap 'echo "failed: line $LINENO, exit $?" >"$status"' ERR
 # The file comes first: a closed terminal cannot show the message.
 fail() { echo "failed: $*" >"$status"; echo "$*" >&2; exit 1; }
 trap 'fail "stopped before it finished"' INT TERM HUP
+isos=("$here"/.cache/t3os-*.iso)
+[[ -n ${ISO:-} || ${#isos[@]} == 1 ]] || fail "more than one ISO in .cache. Set ISO to the one to write"
+iso=${ISO:-${isos[0]}}
 [[ -s $iso ]] || fail "no ISO at $iso; run stick/build.sh first"
 # Disk names move when a drive is plugged in again, so compare what the disk is.
 expected=${2:-}

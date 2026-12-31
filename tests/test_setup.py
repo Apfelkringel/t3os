@@ -1,4 +1,5 @@
 """Run setup scripts with simulated disks, network and services."""
+import fcntl
 import json
 import os
 import re
@@ -23,6 +24,7 @@ class FlashTests(unittest.TestCase):
 dirname() { echo .; }
 date() { :; }
 mkdir() { :; }
+python3() { "$python" "$@"; }
 uname() { echo "$system"; }
 grep() { /usr/bin/grep "$@"; }
 sed() { /usr/bin/sed "$@"; }
@@ -87,6 +89,8 @@ PATH=/nonexistent
             Path(tmp, ".cache").mkdir()
             Path(tmp, "test").touch()
             Path(tmp, ".cache/t3os-0.0.1-alpha-67b8cca.iso" if built else "image").write_bytes(b"iso")
+            if scenario == "two":
+                Path(tmp, ".cache/t3os-second.iso").write_bytes(b"second")
             args = [expected] if expected else []
             # Non-interactive bash cannot trap signals that were ignored on entry
             # (such as SIGHUP under nohup or agent runners), so restore default
@@ -99,12 +103,18 @@ PATH=/nonexistent
                 " os.execvp(sys.argv[1], sys.argv[1:])",
                 bash, "-c", mocks + script, "flash", disk, *args,
             ]
-            result = subprocess.run(cmd,
-                                    cwd=tmp, env={"scenario": scenario, "system": system, "ISO": "" if built else "image"},
-                                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                    start_new_session=True)
+            env = {"scenario": scenario, "system": system, "ISO": "" if built else "image", "python": sys.executable}
+            with Path(tmp, ".cache/flash.lock").open("a") as lock:
+                if scenario == "writing":
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    Path(tmp, ".cache/flash.status").write_text("writing: 22%")
+                result = subprocess.run(cmd, cwd=tmp, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                        text=True, start_new_session=True, timeout=10)
             status = Path(tmp, ".cache/flash.status").read_text()
-            self.assertTrue(status.startswith("wrote and verified" if result.returncode == 0 else "failed:"))
+            if scenario == "writing":
+                self.assertEqual(status, "writing: 22%")
+            else:
+                self.assertTrue(status.startswith("wrote and verified" if result.returncode == 0 else "failed:"))
             return result
 
     def test_write_only_after_verified_unmount(self):
@@ -191,6 +201,16 @@ PATH=/nonexistent
     def test_finds_the_iso_that_build_made(self):
         result = self.flash("ok", built=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_active_write_keeps_its_progress(self):
+        result = self.flash("writing")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("umount", result.stdout)
+
+    def test_does_not_guess_between_images(self):
+        result = self.flash("two", built=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("umount", result.stdout)
 
     def test_no_write_without_a_yes_to_this_disk(self):
         for expected in ("", "Backup Plus 8T"):
