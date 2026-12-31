@@ -43,7 +43,10 @@ def clock_error(host: str) -> float:
     dates = headers.get_all("Date", [])
     if len(dates) != 1:
         raise ValueError(f"{host} did not send exactly one Date header")
-    parsed = parsedate_to_datetime(dates[0])
+    try:
+        parsed = parsedate_to_datetime(dates[0])
+    except TypeError as reason:
+        raise ValueError(f"{host} sent an invalid Date header") from reason
     if parsed.utcoffset() != datetime.timedelta(0):
         raise ValueError(f"{host} did not send a GMT date")
     actual = parsed.timestamp() + 0.5
