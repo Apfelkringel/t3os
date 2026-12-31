@@ -515,7 +515,8 @@ wait $two
         start = "\n[[ -e $state/retry ]]"
         block = start + text.split(start, 1)[1].split("\nfinished=()", 1)[0]
         script = "set -euo pipefail\nstate=$PWD\nstatus() { echo $1; }\nlast_line() { :; }\nfailed=($names)\n" + block
-        for names, minutes, done in (("claude", 0, False), ("claude", 9, False), ("claude", 11, True), ("", 0, True)):
+        for names, minutes, done in (("claude", 0, False), ("claude", 9, False), ("claude", 11, True),
+                                     ("claude", 10, True), ("claude", -60, True), ("", 0, True)):
             with self.subTest(names=names, minutes=minutes), tempfile.TemporaryDirectory() as tmp:
                 if minutes:
                     Path(tmp, "retry").touch()
@@ -524,6 +525,12 @@ wait $two
                                         env={"names": names, "PATH": os.environ["PATH"]})
                 self.assertEqual((result.returncode, Path(tmp, "done").exists(), Path(tmp, "retry").exists()),
                                  (0, True, False) if done else (1, False, True), result.stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(["bash", "-c", "find() { return 1; }\n" + script], cwd=tmp,
+                                    text=True, capture_output=True, env={"names": "claude", "PATH": os.environ["PATH"]})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("retrying", result.stdout)
 
     def test_a_name_with_the_word_incomplete_does_not_make_the_ready_screen_yellow(self):
         console = (STICK / "root/usr/local/lib/t3os/console").read_text() \

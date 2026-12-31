@@ -302,7 +302,7 @@ check_packages
 # Try the failed steps again for 10 minutes. Then finish without them. Not a number of
 # tries: a firewall that drops packets makes each try minutes long.
 [[ -e $state/retry ]] || touch "$state/retry"
-if ((${#failed[@]})) && [[ -z $(find "$state/retry" -mmin +10) ]]; then
+if ((${#failed[@]})) && recent=$(find "$state/retry" -newermt '10 minutes ago' ! -newermt now) && [[ -n $recent ]]; then
   status "${failed[*]} failed, retrying in 20 s: $(last_line "${failed[0]}")"
   exit 1
 fi
