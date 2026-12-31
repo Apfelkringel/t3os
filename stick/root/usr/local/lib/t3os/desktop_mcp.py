@@ -3,7 +3,7 @@ screenshots, the mouse, and the keyboard.
 
 Each agent session gets its own screen (a t3os-space) on its first GUI action.
 The session holds one connection to the t3os-space daemon, and the daemon
-deletes the space 30 minutes after that connection closes, even if this process
+keeps up to three idle spaces for up to 30 minutes, even if this process
 is killed or runs in Codex's sandbox. You watch any space from the main screen's
 t3os menu. T3OS_DISPLAY=:99 makes a session share the main screen instead.
 
@@ -40,13 +40,14 @@ TYPING_MARK = "0x10005433"  # "T3" in X11's vendor-specific keysym range
 CHROME = ["google-chrome", "--force-dark-mode", "--ozone-platform=x11", "--password-store=basic",
           "--no-first-run", "--no-default-browser-check"]
 
+LIFETIME = ("The screen and its apps stay open for up to 30 minutes after the session ends. "
+            "Only the three most recently disconnected screens can wait.")
 SCREENS = """You get a private screen for this session. The desktop tools show it and
 control it. It starts at your first desktop tool call. Call screen_info before
 you start a GUI app from the shell. Wait for its reply. Shells start headless
 and should then use the private DISPLAY. Check it before starting the app.
 To keep a GUI app open after its shell command ends, start it
-with `setsid -f` or the launch tool. The screen and its apps stop 30
-minutes after the session ends."""
+with `setsid -f` or the launch tool. """ + LIFETIME
 
 SHARED = """Your desktop tools use the shared screen DISPLAY={d}. Other sessions and
 people can use it too."""
@@ -346,7 +347,7 @@ def screen_info() -> str:
         watch = ("Could not confirm Tailscale sharing. To watch, use an SSH tunnel "
                  f"(`ssh -o ExitOnForwardFailure=yes -L {port}:localhost:{port} {host}`, then `vnc://localhost:{port}`)")
     return told(f"Private screen: space {s['n']}, DISPLAY={d}. {shell} {watch}, or t3os on the "
-                f"main screen. The screen stops 30 minutes after this session ends. "
+                f"main screen. {LIFETIME} "
                 f"Chrome saves downloads in ~/Downloads/screen-{s['n']}/.")
 
 

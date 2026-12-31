@@ -4,8 +4,8 @@ own pointer, keyboard, window manager, and GPU access.
 
 The daemon (t3os-spaced.service) listens on /tmp/t3os-spaces/ctl.sock. The
 desktop MCP server of each agent session opens one connection and sends
-{"op": "create"}. When that connection ends, the daemon keeps the space for 30
-minutes, for a new connection with the same key. Then it destroys the space.
+{"op": "create"}. The last three disconnected spaces wait up to 30 minutes
+for a new connection with the same key. Then the daemon destroys them.
 The socket is in /tmp because Codex runs MCP servers in a sandbox that shares
 /tmp but blocks the systemd user bus. Everything in space N runs in
 t3os-space-N.slice (memory cap in t3os-space-.slice.d), so destroy stops it all

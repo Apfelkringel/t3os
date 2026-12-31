@@ -39,7 +39,8 @@ class DesktopMcpTests(unittest.TestCase):
         replies = talk({"id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
                        {"method": "notifications/initialized"},
                        {"id": 1, "method": "tools/list"})
-        self.assertIn("instructions", replies[0]["result"])
+        self.assertIn("three most recently disconnected", replies[0]["result"]["instructions"])
+        self.assertIn("up to 30 minutes", replies[0]["result"]["instructions"])
         tools = {t["name"]: t for t in replies[1]["result"]["tools"]}
         click = tools["click"]["inputSchema"]
         self.assertEqual(click["required"], ["x", "y"])

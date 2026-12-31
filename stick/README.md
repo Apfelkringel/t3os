@@ -129,8 +129,9 @@ The installer uses one disk.
 ## Screens
 
 Each agent session can have its own X display, made by the `t3os-space` daemon.
-The `desktop` MCP server asks for it at the first desktop action. The screen and
-its apps end 30 minutes after the session ends. Apps that the desktop tools start
+The `desktop` MCP server asks for it at the first desktop action. The last three
+disconnected screens and their apps wait up to 30 minutes for the session
+to return. A fourth disconnect closes the oldest one. Apps that the desktop tools start
 can use at most 6 GB of memory and 1 GB of swap for each screen.
 
 - Shells and T3 Code start without a `DISPLAY`. A stuck X server can stop even a
