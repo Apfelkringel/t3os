@@ -320,6 +320,16 @@ class LayerTests(unittest.TestCase):
                 for file, text in (("autoinstall.yaml", 'realname: "Zoë 🎉"'), ("t3os/wifi.yaml", '"Zoë’s iPhone":')):
                     self.assertIn(text, (self.cache / "stage" / file).read_text(encoding="utf-8"))
 
+    def test_an_oauth_key_gets_each_flag_once(self):
+        client, flags = "tskey-client-x", "ephemeral=false&preauthorized=true"
+        for key, written in ((client, f"{client}?{flags}"), (f"{client}?{flags}", f"{client}?{flags}"),
+                             (f"{client}?preauthorized=false", f"{client}?preauthorized=false&ephemeral=false"),
+                             ("tskey-auth-x", "tskey-auth-x")):
+            with self.subTest(key=key):
+                result = self.build(T3OS_LAYER=str(self.tmp / "id.pub"), TS_AUTHKEY=key)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.cache / "stage/t3os/tailscale-authkey").read_text(), written + "\n")
+
     def test_only_keys_from_github_can_log_in(self):
         (self.tmp / "path/curl").write_text('#!/bin/sh\nprintf "%s" "$PAGE"\nexit "${EXIT:-0}"\n')
         env = {"T3OS_LAYER": str(self.tmp / "id.pub"), "SSH_KEYS_FILE": ""}

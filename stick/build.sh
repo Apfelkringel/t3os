@@ -418,7 +418,13 @@ if [[ -n ${TS_AUTHKEY:-} ]]; then
   key=$TS_AUTHKEY
   tags=${TS_TAGS:-}
   if [[ $key == tskey-client-* ]]; then
-    key="$key?ephemeral=false&preauthorized=true"
+    for flag in ephemeral=false preauthorized=true; do
+      case $key in
+        *[?\&]"${flag%=*}="*) ;; # the user already chose
+        *\?*) key+="&$flag" ;;
+        *) key+="?$flag" ;;
+      esac
+    done
     tags=${tags:-tag:box}
   fi
   printf '%s\n' "$key" >"$stage/t3os/tailscale-authkey"
