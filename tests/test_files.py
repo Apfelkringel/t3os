@@ -101,6 +101,32 @@ class FileTests(unittest.TestCase):
             for path in (ROOT / folder).iterdir():
                 self.assertTrue(path.stat().st_mode & 0o100, path)
 
+    def test_private_check_catches_capitalized_paths_and_limits_exemptions(self):
+        repo = STICK.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=t, check=True)
+            (t / "tests").mkdir()
+            shutil.copy2(repo / "tests/private-check.sh", t / "tests/private-check.sh")
+            (t / "leak.txt").write_text(
+                "/" + "Users/Alice/code\n"
+                "/" + "home/user-bob/code\n"
+                "box.TailNet." + "ts.net\n"
+                "/" + "home/user.name/code\n"
+                "/" + "Users/you/code\n"
+                "box.example." + "ts.net\n"
+            )
+            subprocess.run(["git", "add", "."], cwd=t, check=True)
+            res = subprocess.run([str(t / "tests/private-check.sh")], cwd=t, capture_output=True, text=True,
+                                 env={**os.environ, "PRIVATE_TERMS": ""})
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("home folder: leak.txt:1", res.stdout)
+            self.assertIn("home folder: leak.txt:2", res.stdout)
+            self.assertIn("tailnet name: leak.txt:3", res.stdout)
+            self.assertIn("home folder: leak.txt:4", res.stdout)
+            self.assertNotIn("leak.txt:5", res.stdout)
+            self.assertNotIn("leak.txt:6", res.stdout)
+
     def test_private_check_fails_when_git_grep_errors(self):
         repo = STICK.parent
         result = subprocess.run([str(repo / "tests/private-check.sh")], cwd=repo,
