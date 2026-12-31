@@ -48,13 +48,17 @@ try_step() {
 # Use the same tools during setup and in plain SSH commands.
 tool_path='export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.local/share/vite-plus/bin:$HOME/.local/share/pnpm/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$HOME/.vite-plus/bin:$PATH"'
 
-# pipefail makes a failed download in `curl | sh` fail the step. Not `runuser -l`: it moves
-# the installer from this service into a login session. When this script ends while other
-# steps run, systemd stops only what is in the service.
+# A pipe can run the start of a script before curl reports a failed download.
+run_installer() {
+  local script
+  script=$(curl -fsSL "$1" --max-time 120) && [[ -n $script ]] && "${@:2}" <<<"$script"
+}
+
+# `runuser -l` moves the installer out of this service into a login session.
 as_user() {
   env -i -C "/home/$user" HOME="/home/$user" USER="$user" LOGNAME="$user" SHELL=/bin/bash \
     PATH="$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" \
-    runuser -u "$user" -- bash -lc "set -o pipefail; $tool_path; $1"
+    runuser -u "$user" -- bash -lc "set -o pipefail; $(declare -f run_installer); $tool_path; $1"
 }
 
 # T3OS_HOSTNAME, else <prefix>-<last 4 hex of the MAC>, from the first built-in
@@ -119,9 +123,9 @@ record() {
 tailscale_join() {
   "${apt[@]}" update
   "${apt[@]}" install avahi-daemon
-  curl -fsSL https://tailscale.com/install.sh | sh
+  run_installer https://tailscale.com/install.sh sh
   # The user runs `tailscale serve` for `t3 pair --tailscale` and the screens.
-  tailscale set --operator="$user"
+  timeout 60 tailscale set --operator="$user"
   systemctl enable t3os-tailscale.service
   systemctl start --no-block t3os-tailscale.service
 }
@@ -151,14 +155,14 @@ prepare_user() {
 
 # Each of these is its own step, so a retry does not download the others again.
 # claude.ai/install.sh redirects here. claude.ai blocks some datacenter IPs.
-claude() { as_user 'curl -fsSL https://downloads.claude.ai/claude-code-releases/bootstrap.sh | bash -s latest'; }
+claude() { as_user 'run_installer https://downloads.claude.ai/claude-code-releases/bootstrap.sh bash -s latest'; }
 
-codex() { as_user 'curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh'; }
+codex() { as_user 'run_installer https://chatgpt.com/codex/install.sh env CODEX_NON_INTERACTIVE=1 sh'; }
 
 # The T3 Code server, as a user service.
 t3code() {
   as_user 'systemctl --user daemon-reload && systemctl --user enable --now t3os-update-agents.timer'
-  as_user "curl -fsSL https://t3.codes/install.sh | T3CODE_CHANNEL=$T3CODE_CHANNEL sh"
+  as_user "run_installer https://t3.codes/install.sh env T3CODE_CHANNEL=$T3CODE_CHANNEL sh"
   # Sleep is already masked on stick installs. A headless session cannot
   # acquire logind's inhibitor. Preserve settings on a retry.
   as_user 'mkdir -p ~/.t3/userdata && if [ ! -e ~/.t3/userdata/settings.json ]; then
@@ -286,7 +290,7 @@ finished=()
 # The packages of first boot take about 2 GB of the root volume.
 apt-get clean || true
 rm -f /var/cache/t3os/*.deb
-ts=$(tailscale ip -4 2>/dev/null | head -n 1 || true)
+ts=$(timeout 10 tailscale ip -4 2>/dev/null | head -n 1 || true)
 # late.sh writes the tags file only when the stick had a key. _SYSTEMD_UNIT leaves out the
 # lines of systemd, which do not say why.
 if [[ -z $ts && -e /etc/t3os/tailscale-tags ]]; then
