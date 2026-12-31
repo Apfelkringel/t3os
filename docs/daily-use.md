@@ -33,8 +33,9 @@ Optional setup in T3 Code:
 
 ## Watch an agent
 
-An agent gets a private screen when it first needs one. It goes away 30
-minutes after the session ends. There is also one main screen that is always there.
+An agent gets a private screen when it first needs one. The last three
+disconnected screens wait up to 30 minutes for their sessions to return.
+A fourth disconnect closes the oldest one. The main screen stays open.
 
 With Tailscale, open `vnc://t3os:5999` in a VNC viewer. A Mac has one: in Finder,
 choose **Go → Connect to Server**. Without Tailscale, run
@@ -77,8 +78,9 @@ You update these:
 | Other Ubuntu fixes | `ssh -t t3os 'sudo apt update && sudo apt full-upgrade'` |
 | t3os itself | Tell an agent on the PC: `Update t3os. Run "t3os update" and follow it.` |
 
-An agent updates t3os, not a script. It reads the release notes, compares them with
-your PC, and applies what fits. It keeps the settings that you changed.
+An agent reads the release notes, compares them with your PC and applies what fits.
+It keeps the settings that you changed. On this fork it uses the tested edition
+that includes the newest official release. See [Maintaining the fork](../README.md#maintaining-the-fork).
 
 - **Nothing starts without your yes.** When a new release is out, an agent tells you,
   at most about once a day. Say no, and you hear nothing more about that release.

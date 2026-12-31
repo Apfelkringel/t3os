@@ -131,8 +131,10 @@ The installer uses one disk.
 Each agent session can have its own X display, made by the `t3os-space` daemon.
 The `desktop` MCP server asks for it at the first desktop action. The last three
 disconnected screens and their apps wait up to 30 minutes for the session
-to return. A fourth disconnect closes the oldest one. Apps that the desktop tools start
-can use at most 6 GB of memory and 1 GB of swap for each screen.
+to return. A fourth disconnect closes the oldest one. Apps in a screen's systemd
+slice share 6 GiB of memory and 1 GiB of swap. Chrome can move to a separate
+systemd scope. Each such Chrome scope has its own 6 GiB and 1 GiB limits,
+including on the main screen.
 
 - Shells and T3 Code start without a `DISPLAY`. A stuck X server can stop even a
   headless Chromium that inherits it.
