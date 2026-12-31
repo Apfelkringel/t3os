@@ -243,6 +243,28 @@ systemctl() {
         setup = (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text()
         self.assertNotRegex(setup, r"command -v google-chrome\b(?!-stable)")
 
+    def test_a_chrome_download_cleans_up_only_its_own_package(self):
+        setup = (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text()
+        install = setup[setup.index("if ! command -v google-chrome-stable"):]
+        mocks = """
+set -eu
+command() { return 1; }
+curl() { echo package >"$3"; return "$rc"; }
+pkg() { cat "$2"; }
+apt=(pkg)
+"""
+        for rc in (0, 18):
+            with self.subTest(rc=rc), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                other = work / "chrome.deb"
+                other.write_text("first download")
+                result = subprocess.run(["bash", "-c", mocks + install.replace("/tmp/chrome.deb", str(other))],
+                                        env={"TMPDIR": tmp, "rc": str(rc)}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertEqual(result.stdout.strip(), "" if rc else "package")
+                self.assertEqual(list(work.iterdir()), [other])
+                self.assertEqual(other.read_text(), "first download")
+
     def test_openbox_has_no_keys_for_programs_that_t3os_does_not_install(self):
         setup = (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text()
         command = re.search(r"^sed -e .*?(?= /etc/xdg/openbox/rc\.xml >)", setup, re.M | re.S).group()
