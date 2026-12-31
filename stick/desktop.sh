@@ -65,8 +65,18 @@ r 'sudo sysctl --system >/dev/null'
 idle
 # Setup adds the user to the GPU groups. The always-on user manager only sees new
 # groups after a restart, which also restarts the T3 server and tmux.
-r 'ps -o supgrp= -p "$(systemctl show -p MainPID --value user@$(id -u).service)" | grep -qw render ||
-   { sudo systemctl restart user@$(id -u).service && sleep 3; }'
+groups=$(r 'uid=$(id -u) &&
+            pid=$(systemctl show -p MainPID --value "user@$uid.service") &&
+            [[ $pid =~ ^[1-9][0-9]*$ ]] &&
+            ps -ww -o supgrp= -p "$pid"')
+[[ -n $groups && $groups != - ]] || { echo "Cannot read the groups of the user manager" >&2; exit 1; }
+for group in render video kvm; do
+  if [[ ,$groups, != *",$group,"* ]]; then
+    r 'sudo systemctl restart user@$(id -u).service'
+    sleep 3
+    break
+  fi
+done
 # One VNC password for all of this machine's agent screens, kept here. A box
 # keeps the password it has, because another setup machine may have set it.
 if ! r 'test -s ~/.config/t3os/vncpasswd'; then

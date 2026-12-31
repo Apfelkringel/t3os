@@ -664,6 +664,31 @@ sed 1d "answer$n"
 
 
 class DesktopTests(unittest.TestCase):
+    def test_only_a_proven_missing_group_can_restart_the_user_manager(self):
+        body = (STICK / "desktop.sh").read_text().split("# groups after a restart", 1)[1]
+        script = body[body.index("\n"):body.index("\n# One VNC password")]
+        mocks = r"""
+set -eo pipefail
+id() { echo 1000; }
+systemctl() { echo 700; [[ $scenario != nopid ]]; }
+ps() { echo "$groups"; [[ $scenario != unknown ]]; }
+sudo() { echo "restarted"; }
+sleep() { :; }
+r() { (eval "$1"); }
+restart() { eval "$1"; }
+"""
+        for scenario, groups, expected in (("ready", "audio,video,render,kvm", ""),
+                                          ("video", "render,kvm", "restarted"),
+                                          ("kvm", "render,video", "restarted"),
+                                          ("render", "audio,video,kvm", "restarted"),
+                                          ("unknown", "audio", None), ("nopid", "audio", None),
+                                          ("empty", "", None)):
+            with self.subTest(scenario=scenario):
+                result = subprocess.run(["bash", "-c", mocks + script], env={"scenario": scenario, "groups": groups},
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected or "")
+
     @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
     def test_codex_must_report_an_enabled_desktop(self):
         setup = (STICK / "desktop.sh").read_text().split('echo "== $name: desktop checks"\n')[1]
