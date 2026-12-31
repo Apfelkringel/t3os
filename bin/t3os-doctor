@@ -1391,28 +1391,36 @@ def limits_vdo(box: Box) -> Result:
                       "-S", "segtype=vdo-pool"])
     if rc != 0:
         return SKIP, "no LVM, or no passwordless sudo to read it"
-    pools = parse_vdo_pools(out)
+    pools, invalid = parse_vdo_pools(out)
     if not pools:
-        return SKIP, "no VDO pool"
+        return (WARN, "cannot read VDO pool usage") if invalid else (SKIP, "no VDO pool")
     used = max(pools.values())
-    detail = ", ".join(f"{name} {pct:.0f}% of real space used" for name, pct in sorted(pools.items()))
-    return (FAIL if used >= 90 else WARN if used >= 80 else OK), detail
+    detail = ", ".join(f"{name} {str(pct).removesuffix('.0')}% of real space used"
+                       for name, pct in sorted(pools.items()))
+    if invalid:
+        detail += ", some VDO usage values are unreadable"
+    return (FAIL if used >= 90 else WARN if used >= 80 or invalid else OK), detail
 
 
-def parse_vdo_pools(out: str) -> Dict[str, float]:
-    """`lvs -o lv_full_name,data_percent` output to {pool: percent used}."""
+def parse_vdo_pools(out: str) -> Tuple[Dict[str, float], bool]:
+    """`lvs -o lv_full_name,data_percent` output to ({pool: percent used}, invalid)."""
     pools: Dict[str, float] = {}
+    invalid = False
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) != 2:
+        if len(parts) < 2:
             continue
         try:
-            pct = float(parts[1])
+            name, value = parts
+            pct = float(value)
         except ValueError:
+            invalid = True
             continue
-        name = parts[0]
+        if not 0 <= pct <= 100:
+            invalid = True
+            continue
         pools[name] = max(pools[name], pct) if name in pools else pct
-    return pools
+    return pools, invalid
 
 
 @check("limits", "reflink")

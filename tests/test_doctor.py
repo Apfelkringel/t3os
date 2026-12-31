@@ -751,7 +751,7 @@ class ParserTests(unittest.TestCase):
 
     def test_parse_vdo_pools_skips_pools_without_a_value(self):
         out = "  workpool  41.27\n  other\n"
-        self.assertEqual(doctor.parse_vdo_pools(out), {"workpool": 41.27})
+        self.assertEqual(doctor.parse_vdo_pools(out), ({"workpool": 41.27}, False))
 
     def test_vdo_fullness_keeps_same_lv_name_across_volume_groups_in_any_order(self):
         rows = [("vg0", "workpool", "95.00"), ("vg1", "workpool", "10.00")]
@@ -774,8 +774,32 @@ class ParserTests(unittest.TestCase):
                 self.assertIn("vg0/workpool 95%", detail)
                 self.assertIn("vg1/workpool 10%", detail)
 
-        self.assertEqual(doctor.parse_vdo_pools("workpool 95.0\nworkpool 10.0\n"), {"workpool": 95.0})
-        self.assertEqual(doctor.parse_vdo_pools("workpool 10.0\nworkpool 95.0\n"), {"workpool": 95.0})
+        self.assertEqual(doctor.parse_vdo_pools("workpool 95.0\nworkpool 10.0\n"), ({"workpool": 95.0}, False))
+        self.assertEqual(doctor.parse_vdo_pools("workpool 10.0\nworkpool 95.0\n"), ({"workpool": 95.0}, False))
+
+    def test_unreadable_vdo_values_never_report_clean_or_hide_full_pools(self):
+        def check(out, expected, detail=""):
+            with self.subTest(out=out), mock.patch.object(doctor, "run", return_value=(0, out, "")):
+                result, message = doctor.limits_vdo(None)
+                self.assertEqual(result, expected, message)
+                if detail:
+                    self.assertIn(detail, message)
+
+        check("", doctor.SKIP)
+        check("   \n", doctor.SKIP)
+        check("  vg0/pool 41.27\n  vg1/other\n", doctor.OK, "vg0/pool 41.27%")
+        full = "vg1/pool 95.00\n"
+        for value in ("broken", "nan", "inf", "-inf", "-1", "100.1", "10.00 extra"):
+            bad = f"vg0/pool {value}\n"
+            check(bad, doctor.WARN)
+            check(bad + "vg1/pool 10.00\n", doctor.WARN, "vg1/pool 10%")
+            check(bad + full, doctor.FAIL, "vg1/pool 95%")
+            check(full + bad, doctor.FAIL, "vg1/pool 95%")
+        check("vg0/pool nan\nvg0/pool 95.00\n", doctor.FAIL, "vg0/pool 95%")
+        check("vg0/pool 10.00\nvg0/pool broken\n", doctor.WARN, "vg0/pool 10%")
+        for pct, expected in ((0, doctor.OK), (79.9, doctor.OK), (80, doctor.WARN),
+                              (89.9, doctor.WARN), (90, doctor.FAIL), (100, doctor.FAIL)):
+            check(f"vg0/pool {pct}\n", expected, f"vg0/pool {pct}%")
 
     def test_open_ports_reads_lists_and_skips_an_empty_set(self):
         tcp = "\tset public_tcp {\n\t\ttype inet_service\n\t\telements = { 22, 80,\n\t\t\t     3000-3010 }\n\t}\n"
