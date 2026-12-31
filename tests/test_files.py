@@ -158,6 +158,22 @@ class FileTests(unittest.TestCase):
                 self.assertEqual(folder.exists(), stays)
 
     @unittest.skipUnless(shutil.which("systemd-tmpfiles"), "needs systemd")
+    def test_running_screens_keep_their_lock_until_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, "tmp")
+            folder.mkdir()
+            # Clean immediately. The boot rule comes from Ubuntu's x11.conf.
+            rules = Path(tmp, "tmp.conf")
+            rules.write_text("d /tmp - - - 0\nr! /tmp/.X[0-9]*-lock\n")
+            live = {99, *range(101, 141)}
+            for n in live | {98, 100, 141}:
+                (folder / f".X{n}-lock").touch()
+            for action, expected in ((["--clean"], live), (["--remove"], live), (["--remove", "--boot"], set())):
+                subprocess.run(["systemd-tmpfiles", f"--root={tmp}", *action, rules,
+                                ROOT / "etc/tmpfiles.d/t3os-spaces.conf"], check=True)
+                self.assertEqual({p.name for p in folder.iterdir()}, {f".X{n}-lock" for n in expected})
+
+    @unittest.skipUnless(shutil.which("systemd-tmpfiles"), "needs systemd")
     def test_ssh_from_ghostty_and_kitty_finds_the_terminal(self):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["systemd-tmpfiles", f"--root={tmp}", "--create", ROOT / "etc/tmpfiles.d/t3os-terminals.conf"], check=True)
