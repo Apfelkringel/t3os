@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Check the upstream release and prepare a local merge for testing."""
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+UPSTREAM = "https://github.com/pingdotgg/t3os"
+VERSION = re.compile(r"version=([0-9]+\.[0-9]+\.[0-9]+)\nstage=([a-z0-9-]*)\ncommit=([0-9a-f]{40}|\$Format:%H\$)\n?")
+
+
+def run(*cmd, stdin=None):
+    return subprocess.run(cmd, input=stdin, cwd=ROOT, capture_output=True, text=True,
+                          check=True, timeout=120).stdout.rstrip("\n")
+
+
+def git(*args, **kwargs):
+    return run("git", *args, **kwargs)
+
+
+def version(text):
+    match = VERSION.fullmatch(text)
+    if not match:
+        raise ValueError("invalid VERSION")
+    return match.groups()
+
+
+def release(head):
+    current = git("show", f"{head}:VERSION")
+    base, _, _ = version(current)
+    manifest = run("curl", "-q", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                   "--max-time", "25", "--max-filesize", "1024", f"{UPSTREAM}/releases/latest/download/VERSION")
+    latest, _, rev = version(manifest)
+    if tuple(map(int, latest.split("."))) < tuple(map(int, base.split("."))):
+        raise ValueError(f"upstream went back to {latest}, review the withdrawal of {base}")
+
+    tags = {f"refs/tags/v{v}" for v in (base, latest)}
+    lines = git("ls-remote", "--tags", UPSTREAM + ".git", *tags, *(tag + "^{}" for tag in tags))
+    refs = {ref: sha for sha, ref in (line.split() for line in lines.splitlines())}
+
+    def tagged(v):
+        name = f"refs/tags/v{v}"
+        return refs.get(name + "^{}", refs.get(name))
+
+    if not tagged(base) or tagged(latest) != rev:
+        raise ValueError("upstream release and tags disagree")
+    old = tagged(base)
+    if git("merge-base", old, head) != old or git("show", f"{old}:VERSION") != current:
+        raise ValueError(f"HEAD is not based on upstream v{base}")
+    if latest != base:
+        git("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", UPSTREAM + ".git", rev)
+        if git("merge-base", old, rev) != old:
+            raise ValueError(f"v{latest} does not continue v{base}")
+    if git("show", f"{rev}:VERSION").replace("$Format:%H$", rev) != manifest:
+        raise ValueError("the tagged VERSION differs from the release")
+    return base, latest, rev
+
+
+def prepare(head, latest, rev):
+    tree = git("merge-tree", "--write-tree", head, rev)
+    if git("show", f"{tree}:VERSION") != git("show", f"{rev}:VERSION"):
+        raise ValueError("the merge did not take the upstream VERSION")
+    branch = f"sync/v{latest}"
+    ref = f"refs/heads/{branch}"
+    existing = git("for-each-ref", "--format=%(tree) %(parent)", ref)
+    if not existing:
+        merge = git("commit-tree", tree, "-p", head, "-p", rev, "-m", f"Merge upstream release v{latest}")
+        git("update-ref", "--stdin", stdin=f"verify HEAD {head}\ncreate {ref} {merge}\n")
+    elif existing != f"{tree} {head} {rev}":
+        raise ValueError(f"{branch} already contains other work")
+    print(f"Review and test {branch} before moving the fork forward.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="exit 3 if a newer release is available, without merging")
+    args = parser.parse_args()
+    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT:
+        raise ValueError("run this from a full clone of the fork")
+    head = git("rev-parse", "HEAD")
+    base, latest, rev = release(head)
+    if base == latest:
+        print(f"Already based on upstream v{latest}.")
+        return 0
+    print(f"New upstream release v{latest} (current base v{base}).")
+    if args.check:
+        return 3
+    prepare(head, latest, rev)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"fork-sync: {e.stderr.strip() or e.stdout.strip() or e}")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        sys.exit(f"fork-sync: {e}")

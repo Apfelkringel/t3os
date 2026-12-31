@@ -1,5 +1,11 @@
 <img src="docs/header.svg" alt="t3os" width="100%">
 
+> [!IMPORTANT]
+> This fork adds fixes to the latest t3os release it has tested. The download in **Start**
+> gets the official release. To use the fork, start with a full clone of this branch and
+> follow [the setup playbook](setup/PLAYBOOK.md) from that folder. Read
+> [Maintaining the fork](#maintaining-the-fork) before updating.
+
 > [!WARNING]
 > This is an early alpha release. Use with caution. I'm sorry in advance for all the issues 🙃
 
@@ -42,6 +48,24 @@ the one doing it.
 # "The Slop Line"
 
 Everything below this was written by my LLMs, not me.
+
+## Maintaining the fork
+
+The version number belongs to upstream. The commit printed by the installer identifies
+the exact build. Setup erases a disk. An existing PC still gets update notices from
+upstream, and installing those files can replace fork fixes.
+
+Run `bin/fork-sync --check` in the clone to compare the current commit with the latest
+published release. It exits with 0 for current, 3 for a newer release and 1 on error.
+Run `bin/fork-sync` to combine a new release with your committed changes in a local
+`sync/vX.Y.Z` branch. Both commands need Python 3.9 or later, Git 2.38 or later and curl.
+They run on demand and leave the checkout, staged changes and remote branches alone.
+
+Review the diff, test that branch in a separate checkout and follow the
+[project checks](CONTRIBUTING.md#check-your-change). After it passes, use
+`git merge --ff-only sync/vX.Y.Z` from the original branch with the actual version.
+If the release was withdrawn, the tag changed or the changes conflict, review them
+by hand. Submit individual fixes upstream from its current main branch.
 
 ## Start
 

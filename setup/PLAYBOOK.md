@@ -59,6 +59,13 @@ If the user wants to update an existing box, stop here and follow
 [Updates](../docs/daily-use.md#updates). A reinstall erases the disk.
 An agent on the box does that update.
 
+If `~/t3os/bin/fork-sync` exists, this is a fork. Run `~/t3os/bin/fork-sync` and
+keep this checkout. If it prepares a release or cannot verify the current one,
+stop before building and follow [Maintaining the fork](../README.md#maintaining-the-fork).
+If the fork is current, continue at step 2.
+
+The next two checks apply only to an official release or checkout.
+
 - `~/t3os/VERSION` has the version and its commit. Compare it with the newest
   release: `curl -fsSL https://github.com/pingdotgg/t3os/releases/latest/download/VERSION`.
   If yours is older, rename `~/t3os`, download again, and move
