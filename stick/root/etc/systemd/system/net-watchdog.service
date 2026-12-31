@@ -3,4 +3,7 @@ Description=Recover a lost network (netplan, then Tailscale)
 
 [Service]
 Type=oneshot
+# A stuck check must exit before the next two-minute tick.
+TimeoutStartSec=90
+TimeoutStopSec=15
 ExecStart=/usr/local/sbin/net-watchdog
