@@ -329,6 +329,36 @@ netplan() { echo "$*"; }
             self.assertEqual(actions.count("apply"), 4)
             self.assertNotIn("reboot", actions)
 
+    def test_gateway_choice_and_repair_failures(self):
+        script = (STICK / "root/usr/local/sbin/net-watchdog").read_text().replace("/run/net-watchdog.count", "count")
+        mocks = r"""
+ip() { if [ "$1" = -6 ]; then echo "$v6"; else echo "$v4"; fi; }
+ping() { echo "$3" >>pings; [ "$3" = "$alive" ]; }
+curl() { return 1; }
+logger() { :; }
+timeout() { echo "$reply"; }
+systemctl() { [ "$1" = -q ] || { echo "$*"; return 5; }; }
+netplan() { echo "$*"; return "$netplan_rc"; }
+"""
+        def check(v4="", v6="", alive="1.1.1.1", reply='{"BackendState":"Running"}', n=0, apply=0):
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, "count").write_text(str(n))
+                result = subprocess.run(["sh", "-c", mocks + script], cwd=tmp, capture_output=True, text=True,
+                                        env={"PATH": os.environ["PATH"], "v4": v4, "v6": v6, "alive": alive,
+                                             "reply": reply, "netplan_rc": str(apply)})
+                return result.returncode, result.stdout.splitlines(), Path(tmp, "pings").read_text().splitlines()
+
+        self.assertEqual(check("default dev ppp0", "default dev wg0"), (0, [], ["1.1.1.1"]))
+        for via in ("fe80::1", "inet6 fe80::1"):
+            self.assertEqual(check("default via 192.0.2.1", f"default via {via} dev eth0", "fe80::1%eth0"),
+                             (0, [], ["192.0.2.1", "fe80::1%eth0"]))
+        self.assertEqual(check(v6="default via 2001:db8::1 dev eth0", alive="2001:db8::1"), (0, [], ["2001:db8::1"]))
+        self.assertEqual(check(reply='{"BackendState": "Starting"}')[:2], (0, []))
+        bad = '{"BackendState":"NoState","peer":{"BackendState": "Running"}}'
+        self.assertEqual(check(reply=bad)[:2], (5, ["restart tailscaled"]))
+        self.assertEqual(check(alive="", n=3)[:2], (5, ["apply", "restart tailscaled"]))
+        self.assertEqual(check(alive="", n=1, apply=7)[:2], (7, ["apply"]))
+
     def test_a_tailscaled_that_hangs_is_restarted(self):
         script = (STICK / "root/usr/local/sbin/net-watchdog").read_text()
         script = script.replace("/run/net-watchdog.count", "count")
