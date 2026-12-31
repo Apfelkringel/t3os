@@ -1,9 +1,12 @@
 """First-boot steps run with simulated services, downloads and package tools."""
+import email.message
+import importlib.util
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SBIN = Path(__file__).resolve().parents[1] / "stick/root/usr/local/sbin"
 BOOT = (SBIN / "t3os-firstboot").read_text()
@@ -182,3 +185,34 @@ tools >tools.log
         self.assertIn("ready: ssh", self.finish().stdout)
         (self.root / "tools.log").unlink()
         self.assertNotIn("ready: ssh", self.finish().stdout)
+
+
+class ClockTests(unittest.TestCase):
+    def test_only_a_single_uncached_date_within_the_certificate_counts(self):
+        spec = importlib.util.spec_from_file_location("clock", SBIN.parent / "lib/t3os/clock.py")
+        clock = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(clock)
+        date = "Thu, 31 Dec 2026 12:00:00 GMT"
+
+        def sample(dates, ages):
+            headers = email.message.Message()
+            for value in dates:
+                headers["Date"] = value
+            for value in ages:
+                headers["Age"] = value
+            with mock.patch.object(clock.http.client, "HTTPSConnection") as factory, \
+                    mock.patch.object(clock.time, "time", return_value=1798718410.5):
+                conn = factory.return_value
+                conn.sock.getpeercert.return_value = {"notBefore": "Jan  1 00:00:00 2026 GMT",
+                                                      "notAfter": "Jan  1 00:00:00 2028 GMT"}
+                conn.getresponse.return_value.headers = headers
+                return clock.clock_error("time.test")
+
+        for ages in ([], ["0"], [" 0 "]):
+            self.assertEqual(sample([date], ages), 10)
+        for ages in (["1"], ["3600"], ["-1"], [""], ["abc"], ["1.5"], ["0", "0"]):
+            with self.subTest(ages=ages), self.assertRaises(ValueError):
+                sample([date], ages)
+        for dates in ([], [date, date], [""], ["bad"], [date[:-4]], [date[:-3] + "+0200"], [date.replace("2026", "2020")]):
+            with self.subTest(dates=dates), self.assertRaises(ValueError):
+                sample(dates, [])

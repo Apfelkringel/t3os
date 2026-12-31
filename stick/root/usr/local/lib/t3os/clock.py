@@ -8,6 +8,7 @@ must still be valid, and the time must fall inside the certificate's own dates.
 So the network cannot fake the time without the private key of a real
 certificate for one of HOSTS.
 """
+import datetime
 import http.client
 import ssl
 import subprocess
@@ -27,15 +28,25 @@ def clock_error(host: str) -> float:
     context = ssl.create_default_context()
     context.verify_flags |= NO_CHECK_TIME
     connection = http.client.HTTPSConnection(host, timeout=10, context=context)
-    connection.connect()
-    cert = connection.sock.getpeercert()
-    start = time.time()
-    connection.request("HEAD", "/")
-    date = connection.getresponse().headers["Date"]
-    middle = (start + time.time()) / 2
-    if not date:
-        raise ValueError(f"{host} sent no Date header")
-    actual = parsedate_to_datetime(date).timestamp() + 0.5
+    try:
+        connection.connect()
+        cert = connection.sock.getpeercert()
+        start = time.time()
+        connection.request("HEAD", "/", headers={"Cache-Control": "no-cache"})
+        headers = connection.getresponse().headers
+        middle = (start + time.time()) / 2
+    finally:
+        connection.close()
+    ages = headers.get_all("Age", [])
+    if ages and (len(ages) != 1 or ages[0].strip() != "0"):
+        raise ValueError(f"{host} sent a cached or invalid Age header")
+    dates = headers.get_all("Date", [])
+    if len(dates) != 1:
+        raise ValueError(f"{host} did not send exactly one Date header")
+    parsed = parsedate_to_datetime(dates[0])
+    if parsed.utcoffset() != datetime.timedelta(0):
+        raise ValueError(f"{host} did not send a GMT date")
+    actual = parsed.timestamp() + 0.5
     if not ssl.cert_time_to_seconds(cert["notBefore"]) <= actual <= ssl.cert_time_to_seconds(cert["notAfter"]):
         raise ValueError(f"{host} sent a time outside its certificate's dates")
     return middle - actual
