@@ -140,6 +140,31 @@ class StampTests(unittest.TestCase):
         os.utime(config, (stamp, stamp))
         self.assertFalse(self.build(tree)[0]["modified"])
 
+    def test_a_release_marks_changed_version_new_docs_and_removed_build_scripts(self):
+        tree = self.unpack()
+        late, version = tree / "stick/late.sh", tree / "VERSION"
+        old = late.stat()
+
+        def same_date():
+            late.write_text(late.read_text() + "# edited\n")
+            os.utime(late, (old.st_atime, old.st_mtime))
+        for name, change in (("stick/late.sh", same_date), ("stick/layer.sh", (tree / "stick/layer.sh").unlink),
+                             ("VERSION", lambda: version.write_text(version.read_text() + "\n")),
+                             ("docs/new.md", (tree / "docs/new.md").touch)):
+            with self.subTest(name=name):
+                kept = {path: (path.read_bytes(), path.stat()) for path in (late, version, tree / "stick/layer.sh")}
+                change()
+                line, iso, out = self.build(tree)
+                self.assertTrue(line["modified"])
+                self.assertTrue(iso.endswith("-modified.iso"), iso)
+                self.assertIn(f"build: changed: {name}", out)
+                (tree / "docs/new.md").unlink(missing_ok=True)
+                for path, (content, stat) in kept.items():
+                    path.write_bytes(content)
+                    path.chmod(stat.st_mode)
+                    os.utime(path, (stat.st_atime, stat.st_mtime))
+        self.assertFalse(self.build(tree)[0]["modified"])
+
     def test_a_release_has_the_same_commit_without_git(self):
         tree = self.unpack()
         self.assertFalse(self.build(tree)[0]["modified"])
