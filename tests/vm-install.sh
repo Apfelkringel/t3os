@@ -212,10 +212,14 @@ import json, sys
 expected = {"sandbox.snapshots", "boot.tailscale", "screen.desktop-mcp"}
 required = {"boot.kernel", "sandbox.firewall", "screen.display", "screen.browser", "limits.disk", "limits.reflink"}
 [host] = json.load(open(sys.argv[1]))
-print(host.get("error", f"{len(host['checks'])} checks"))
-bad = "error" in host
-for name, check in host["checks"].items():
-    if check["status"] in ("WARN", "FAIL"):
+if "error" in host:
+    sys.exit(host["error"])
+checks = host["checks"]
+print(f"{len(checks)} checks")
+bad = False
+for name in sorted(required | checks.keys()):
+    check = checks.get(name, {"status": "missing", "detail": ""})
+    if check["status"] != "ok" and (name in required or check["status"] in ("WARN", "FAIL")):
         known = name in expected
         bad |= name in required or check["status"] == "FAIL" and not known
         print(check["status"], name, check["detail"], "(expected)" if known else "")
@@ -225,8 +229,15 @@ PY
 box 't3os doctor --json' >"$work/doctor-local.json" || true
 python3 - "$work/doctor.json" "$work/doctor-local.json" <<'PY' || fail "the doctor says something else on the PC itself"
 import json, sys
-ssh, local = ({name: check["status"] for name, check in json.load(open(path))[0]["checks"].items()} for path in sys.argv[1:])
-different = [f"{name}: {ssh.get(name)} over SSH, {local.get(name)} on the PC" for name in ssh if ssh[name] != local.get(name)]
+def statuses(path):
+    [host] = json.load(open(path))
+    if "error" in host:
+        sys.exit(host["error"])
+    return {name: check["status"] for name, check in host["checks"].items()}
+
+ssh, local = map(statuses, sys.argv[1:])
+different = [f"{name}: {ssh.get(name)} over SSH, {local.get(name)} on the PC"
+             for name in sorted(ssh.keys() | local.keys()) if ssh.get(name) != local.get(name)]
 print("\n".join(different) or f"the same {len(local)} checks on the PC itself")
 sys.exit(bool(different))
 PY
