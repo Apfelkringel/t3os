@@ -82,6 +82,16 @@ detail() {
   fi
 }
 
+installer_log() {
+  if [ -n "${LOG:-}" ]; then
+    cat "$LOG"
+    return
+  fi
+  tags=$(journalctl -b -F SYSLOG_IDENTIFIER | grep -E '^(subiquity_echo|subiquity_event|subiquity_log|curtin_log)\.[[:alnum:]_.-]+$') || return
+  for tag in $tags; do set -- "$@" -t "$tag"; done
+  journalctl -b -o cat "$@"
+}
+
 case ${1:-} in
 detail) detail ;;
 step)
@@ -135,9 +145,7 @@ failed)
   # The last line that says what is wrong, from our scripts and from the installer.
   # An error in the installer itself is only in its events: "subiquity/Install/install: <error>".
   # Indented events are the steps inside, and most of them only say what they do.
-  # shellcheck disable=SC2046 # one -t for each part of the installer
-  reason=$({ [ -n "${LOG:-}" ] && cat "$LOG" || journalctl -b -o cat $(journalctl -b -F SYSLOG_IDENTIFIER |
-    sed -nE 's/^((subiquity_echo|subiquity_event|subiquity_log|curtin_log)\..*)/-t \1/p'); } 2>/dev/null |
+  reason=$(installer_log 2>/dev/null |
     sed -E '/^ +subiquity\//d; s|^subiquity/[^ ]*||' |
     grep -vE "^ *(\+|start:|finish:|running |raise |Command: |Exit code|Reason: |Stdout: |mdadm: |An error occurred)" |
     grep -vE "returned non-zero|Command execution failure|Unexpected error while running|Stderr: *('')?$|^ *Traceback|before retry|dmesg\(1\)" |

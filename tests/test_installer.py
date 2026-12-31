@@ -277,6 +277,17 @@ esac
                     text = self.draw(("step", "2"), ("failed",), **env)
                     self.assertIn(f"last error was:\n\n  {shown}\n", re.sub(r" +\n", "\n", text))
 
+    def test_an_empty_installer_log_does_not_show_an_unrelated_system_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp, "journalctl")
+            journal.write_text("""#!/bin/sh
+case "$*" in *-F*) echo kernel ;; *) echo "kernel: ACPI error: not found" ;; esac
+""")
+            journal.chmod(0o755)
+            text = self.draw(("step", "2"), ("failed",), LOG="", PATH=f"{tmp}:{os.environ['PATH']}")
+            self.assertIn("No error text. The log has the details.", text)
+            self.assertNotIn("ACPI", text)
+
     def test_a_failure_keeps_the_screen_of_a_stop(self):
         self.assertIn("NO DISK", self.draw(("step", "1"), ("stop", "NO-DISK", "NO DISK", "None."), ("failed",)))
 
