@@ -194,7 +194,8 @@ newest=$(tail -n 1 <<<"$kernels")
 [[ $(dpkg-query -W -f '${Depends}' "$kernel_package") == *"linux-image-${newest#vmlinuz-}"* ]] ||
   fail "$newest starts by default, and that is not the kernel of $kernel_package"
 grep -q '^vmlinuz-7\.0\.' <<<"$kernels" || fail "there is no Linux 7.0 to go back to"
-[[ -z $(dpkg --audit) ]] || fail "packages are not fully installed: $(dpkg --audit)"
+audit=$(dpkg --audit) || fail "dpkg could not check the installed packages"
+[[ -z $audit ]] || fail "packages are not fully installed: $audit"
 # The installer has only the ISO.
 find /etc/apt/sources.list.d -type f ! -name cdrom.sources -delete
 rm -rf /var/lib/apt/lists/*

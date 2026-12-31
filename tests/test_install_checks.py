@@ -11,6 +11,41 @@ VM = Path(__file__).with_name("vm-install.sh").read_text()
 
 
 class InstallChecks(unittest.TestCase):
+    def command(self, start, mocks, **env):
+        body = next(cmd for cmd in re.findall(r"^box '([^']+)'", VM, re.M) if start in cmd)
+        body = body.replace("/usr/sbin/policy-rc.d", "./policy-rc.d")
+        return subprocess.run(["/bin/bash", "-c", mocks + "\n" + body], env={"PATH": "/nonexistent", **env},
+                              text=True, capture_output=True, timeout=5).returncode
+
+    def test_require_both_user_services(self):
+        mocks = 'systemctl() { [[ $* == *"$active"* || $active == both ]]; }'
+        for active in ("t3os-update-agents.timer", "t3code.service", "neither", "both"):
+            result = self.command("systemctl --user is-active", mocks, active=active)
+            self.assertEqual(result == 0, active == "both")
+
+    def test_import_must_fail_promptly_without_a_display(self):
+        mocks = 'timeout() { if [[ $2 == import ]]; then return "$rc"; fi; [[ $2 == xdpyinfo ]]; }'
+        for display, rc in (("", "1"), (":99", "1"), ("", "124"), ("", "127"), ("", "0")):
+            result = self.command("timeout 10 import", mocks, DISPLAY=display, rc=rc)
+            self.assertEqual(result == 0, not display and rc == "1")
+
+    def test_require_a_successful_empty_package_audit(self):
+        layer = (Path(__file__).resolve().parents[1] / "stick/layer.sh").read_text()
+        check = layer.split('go back to"', 1)[1].split("# The installer has only the ISO.")[0]
+        mocks = r"""
+dpkg() { printf %s "$message"; return "$rc"; }
+sudo() { [[ $1 == apt-get ]]; }
+dpkg-query() { return 1; }
+grep() { return 1; }
+fail() { exit 1; }
+"""
+        for rc, message in (("0", ""), ("2", ""), ("0", "incomplete")):
+            env = {"rc": rc, "message": message}
+            ok = rc == "0" and not message
+            self.assertEqual(self.command("dpkg --audit", mocks, **env) == 0, ok)
+            result = subprocess.run(["/bin/bash", "-ec", mocks + check], env={"PATH": "/nonexistent", **env})
+            self.assertEqual(result.returncode == 0, ok)
+
     def doctor(self, *statuses):
         blocks = re.findall(r"^python3 - [^\n]*doctor\.json[^\n]*?<<'PY'.*?\n(.*?)^PY$", VM, re.M | re.S)
         with tempfile.TemporaryDirectory() as tmp:

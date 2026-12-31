@@ -160,7 +160,7 @@ box 'v=$(ls /boot/vmlinuz-7.0.* | sort -V | tail -n 1 | sed "s|.*/vmlinuz-||") &
 echo "== packages"
 # With a package layer, first boot has little to download here.
 box 'grep -hE "^(Need to get|[0-9]+ upgraded)" /var/lib/t3os/{tailscale_join,packages,tools,desktop}.log'
-box 'test -z "$(dpkg --audit)" && sudo apt-get check -qq && test ! -e /usr/sbin/policy-rc.d &&
+box 'audit=$(dpkg --audit) && test -z "$audit" && sudo apt-get check -qq && test ! -e /usr/sbin/policy-rc.d &&
   ! dpkg-query -W -f "\${Package} \${db:Status-Status}\n" snapd kdump-tools 2>/dev/null | grep " installed"' || fail "the packages are not right"
 
 echo "== time service"
@@ -173,7 +173,8 @@ box 'chronyc waitsync 30 >/dev/null; chronyc -N sources
   fail "chrony got no time from Cloudflare"
 
 echo "== services"
-box 'systemctl --user is-active t3os-update-agents.timer t3code.service' || fail "a user service is not active"
+box 'systemctl --user is-active t3os-update-agents.timer && systemctl --user is-active t3code.service' ||
+  fail "a user service is not active"
 # From outside the box, through its firewall, as another device on the network.
 curl -fsS -m 10 --retry 5 --retry-all-errors "http://127.0.0.1:$t3_port/api/auth/session" | grep -o '"authenticated":false' ||
   fail "T3 Code does not accept other devices, or lets them in without a pairing code"
@@ -200,7 +201,9 @@ box 'gid=$(getent group kvm | cut -d: -f3)
 echo "== stray import"
 # A Python script that lost its quotes over SSH runs ImageMagick's import. With
 # a display it takes the whole screen and waits for a click.
-box 'test -z "${DISPLAY:-}"; timeout 10 import sqlite3, os 2>/dev/null; test $? -ne 124
+box 'test -z "${DISPLAY:-}" || exit 1
+  timeout 10 import sqlite3, os 2>/dev/null
+  test $? -eq 1 &&
   DISPLAY=:99 timeout 5 xdpyinfo >/dev/null' || fail "a stray import can block the shared screen"
 
 echo "== doctor"
