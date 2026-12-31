@@ -317,6 +317,43 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(self.build(**layer).returncode, 0)
         self.assertEqual(len(list(self.cache.glob("t3os-*.iso"))), 1)
 
+    def test_a_build_never_replaces_its_inputs(self):
+        base, packages = self.tmp / "base.iso", self.tmp / "packages"
+        base.write_bytes(ISO)
+        packages.write_bytes(LAYER)
+        alias = self.tmp / "alias.iso"
+        alias.symlink_to(base)
+        for out in (base, packages, alias, self.cache / "stage" / "keep.iso"):
+            with self.subTest(out=out):
+                result = self.build(BASE_ISO=str(base), T3OS_LAYER=str(packages), OUT_ISO=str(out))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("OUT_ISO", result.stderr)
+                self.assertEqual(base.read_bytes(), ISO)
+                self.assertEqual(packages.read_bytes(), LAYER)
+                self.assertTrue(alias.is_symlink())
+
+    def test_keep_an_explicit_output_until_its_replacement_is_complete(self):
+        archive = self.cache / "t3os-custom.iso"
+        part = self.cache / "t3os-custom.iso.part"
+        archive.write_bytes(b"old")
+        part.write_bytes(LAYER)
+        result = self.build(OUT_ISO=str(archive), T3OS_LAYER=str(part), FULL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(archive.read_bytes(), b"old")
+        self.assertEqual(part.read_bytes(), LAYER)
+        result = self.build(T3OS_LAYER=str(part))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(archive.read_bytes(), b"old")
+        self.assertEqual(part.read_bytes(), LAYER)
+
+    def test_a_custom_base_in_a_fresh_folder_survives_cleanup(self):
+        image = self.tmp / "t3os-1.0.0-1234567.iso"
+        image.write_bytes(ISO)
+        shutil.rmtree(self.cache)
+        result = self.build(BASE_ISO=str(image), T3OS_LAYER=str(self.tmp / "id.pub"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(image.read_bytes(), ISO)
+
     def test_the_layer_and_first_boot_install_the_same_packages(self):
         lists = re.findall(r"^(\w+)=", (STICK / "root/usr/local/lib/t3os/packages.sh").read_text(), re.M)
         layer = (STICK / "layer.sh").read_text()

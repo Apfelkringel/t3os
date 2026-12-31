@@ -256,9 +256,22 @@ fi
 
 fetch_iso
 fetch_layer
-# The staging area contains the same credentials as the finished stick.
 mkdir -p "$cache"
 chmod 700 "$cache"
+[[ ! -L $out && ( ! -e $out || -f $out ) ]] || fail "OUT_ISO must name a regular file"
+out=$(resolve "$out")
+staging=$(resolve "$stage")
+[[ $out != "$staging" && $out != "$staging/"* ]] || fail "OUT_ISO cannot be inside $stage"
+inputs=("$base" "$layer" "${SSH_KEYS_FILE:-}" "${T3OS_CONFIG:-}" "${WIFI_PASS_FILE:-}" "${TS_AUTHKEY_FILE:-}")
+for input in "${inputs[@]}"; do
+  [[ -n $input ]] || continue
+  [[ ! $out -ef $input ]] || fail "OUT_ISO would replace an input: $input"
+  source_file=$(resolve "$input")
+  [[ $source_file != "$staging/"* ]] || fail "move $input out of $stage before building"
+done
+work=$(mktemp -d "$out.build.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+# The staging area contains the same credentials as the finished stick.
 rm -rf "$stage"
 mkdir -p "$stage/t3os/root/usr/local/share/t3os"
 cp -R "$here/root/." "$stage/t3os/root/"
@@ -436,16 +449,22 @@ else
   echo "build: no package layer: the PC downloads all packages at its first start"
 fi
 
-# Keep one ISO, so flash.sh cannot write an old one. Each is 3 to 4 GB and has secrets.
-[[ -n ${OUT_ISO:-} ]] || rm -f "$cache"/t3os*.iso "$cache"/t3os*.iso.part
-rm -f "$out" "$out.part"
 umask 077
-# It gets its name when it is complete, so flash.sh never writes half an ISO.
 # xorriso treats a missing input as a new, empty ISO.
-xorriso -indev "$base" -abort_on WARNING -ls /casper/install-sources.yaml -- -abort_on FAILURE -outdev "$out.part" \
+xorriso -indev "$base" -abort_on WARNING -ls /casper/install-sources.yaml -- -abort_on FAILURE -outdev "$work/image" \
   "${maps[@]}" \
-  -boot_image any replay || { rm -f "$out.part"; fail "could not write the ISO. See the error above"; }
-mv "$out.part" "$out"
+  -boot_image any replay || fail "could not write the ISO. See the error above"
+mv -f "$work/image" "$out"
+if [[ -z ${OUT_ISO:-} ]]; then
+  # Only the names made above belong to the automatic cleanup.
+  for old in "$cache"/t3os-*.iso; do
+    [[ ${old##*/} =~ ^t3os-[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+)?-[a-f0-9]{7}(-modified)?\.iso$ ]] || continue
+    for input in "$out" "${inputs[@]}"; do
+      [[ ! $old -ef $input ]] || continue 2
+    done
+    rm -f "$old"
+  done
+fi
 
 # What leaves this computer. The rest, such as the Codex login, is in the plan of
 # setup/PLAYBOOK.md.
