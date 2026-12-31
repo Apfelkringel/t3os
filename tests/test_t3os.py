@@ -302,6 +302,24 @@ class ReleaseTests(CommandTests):
 
 
 class FeedbackTests(CommandTests):
+    def test_two_writers_can_finish_the_same_draft_even_if_their_writes_overlap(self):
+        both = threading.Barrier(2, timeout=5)
+        replace = Path.replace
+
+        def together(part, destination):
+            both.wait()
+            return replace(part, destination)
+
+        reports = [{"value": c * 8000} for c in "ab"]
+        with mock.patch.object(Path, "replace", together), concurrent.futures.ThreadPoolExecutor(2) as pool:
+            list(pool.map(t3os.save, ({"id": "test", "report": report} for report in reports)))
+        final = t3os.DRAFTS / "test.json"
+        self.assertIn(json.loads(final.read_text())["report"], reports)
+        with mock.patch.object(Path, "replace", side_effect=OSError("full")), self.assertRaises(OSError):
+            t3os.save({"id": "test", "report": {}})
+        self.assertIn(json.loads(final.read_text())["report"], reports)
+        self.assertEqual(list(t3os.DRAFTS.iterdir()), [final])
+
     def test_removed_and_invalid_drafts_do_not_hide_the_other_reports(self):
         _, _, [name] = self.draft()
         gone = t3os.DRAFTS / "gone.json"

@@ -37,6 +37,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import zlib
 from datetime import datetime, timezone
@@ -531,9 +532,14 @@ def read_drafts() -> List[dict]:
 def save(draft: dict) -> None:
     DRAFTS.mkdir(parents=True, exist_ok=True)
     path = DRAFTS / f"{draft['id']}.json"
-    part = path.with_suffix(".part")
-    part.write_text(json.dumps({k: v for k, v in draft.items() if k != "id"}, indent=2) + "\n")
-    part.replace(path)
+    file = tempfile.NamedTemporaryFile(mode="w", dir=DRAFTS, delete=False)
+    part = Path(file.name)
+    try:
+        with file:
+            file.write(json.dumps({k: v for k, v in draft.items() if k != "id"}, indent=2) + "\n")
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def saved_draft(name: str) -> Optional[dict]:
