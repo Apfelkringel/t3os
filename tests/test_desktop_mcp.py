@@ -147,14 +147,17 @@ class DesktopMcpTests(unittest.TestCase):
 
     def test_click_answers_after_x_shows_the_button_as_released(self):
         server = load_server()
-        with mock.patch.object(server, "run", side_effect=[b"", subprocess.TimeoutExpired("X", 15)]) as run:
+        with mock.patch.object(server, "run", side_effect=[b"1440 900", b"", subprocess.TimeoutExpired("X", 15)]) as run:
             with self.assertRaisesRegex(RuntimeError, "did not arrive"):
                 server.click(20, 30, "right")
         self.assertEqual(run.call_args_list, [
-            mock.call("xdotool", "mousemove", "20", "30", "click", "--repeat", "1", "3"),
+            mock.call("xdotool", "getdisplaygeometry"),
+            mock.call("xdotool", "mousemove", "20", "30", "click", "--repeat", "1", "3", timeout=30),
             mock.call(sys.executable, "-IS", str(SERVER.with_name("wait_button.py")), "3", timeout=15)])
 
         def new_screen(*args, **kwargs):  # the old one died after the click
+            if args[1] == "getdisplaygeometry":
+                return b"1440 900"
             if args[0] == sys.executable:
                 server.notices.append("Your old screen is gone.")
 
@@ -177,7 +180,8 @@ class DesktopMcpTests(unittest.TestCase):
                     mock.patch.object(server, "answers", side_effect=[True, False]), \
                     mock.patch.object(server, "open", mock.mock_open(read_data="agent\n"), create=True), \
                     mock.patch.object(subprocess, "run") as run:
-                run.return_value = subprocess.CompletedProcess([], 0, b"keycode 71 = F5\n", b"")
+                result = b"1440 900" if action == "click" else b"keycode 71 = F5\n"
+                run.return_value = subprocess.CompletedProcess([], 0, result, b"")
                 with self.assertRaisesRegex(RuntimeError, "screen was replaced"):
                     if action == "click":
                         server.click(20, 30)
@@ -272,6 +276,8 @@ class DesktopMcpTests(unittest.TestCase):
 
         def run(*args, timeout=30):
             action = "release" if args[0] == sys.executable else args[1]
+            if action == "getdisplaygeometry":
+                return b"1440 900"
             if action == pause:
                 started.set()
                 self.assertTrue(finish.wait(10))
@@ -419,7 +425,8 @@ class DesktopMcpTests(unittest.TestCase):
                 server = load_server()
                 server.SHARED_DISPLAY, server.KEYS_WAIT, server.calling.id = None, 0, 7
                 server.cancellations.setdefault(7, threading.Event()).set()
-                with mock.patch.object(server, "run", return_value=b"keycode   8 =\n") as run:
+                reply = b"1440 900" if tool == "click" else b"keycode   8 =\n"
+                with mock.patch.object(server, "run", return_value=reply) as run:
                     with self.assertRaisesRegex(RuntimeError, "Stopped"):
                         getattr(server, tool)(*args)
                     run.assert_not_called()
@@ -459,6 +466,44 @@ class DesktopMcpTests(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
             self.assertEqual(server.key("ctrl+a"), "ok")
 
+    def test_a_point_outside_the_screen_is_an_error_before_the_mouse_moves(self):
+        server = load_server()
+        with mock.patch.object(server, "run", return_value=b"1440 900\n") as run:
+            for tool, *args in ((server.click, 1440, 300), (server.click, 5, 900), (server.move, -1, 10),
+                                (server.scroll, 10, -1), (server.drag, 400, 300, 5, 900), (server.drag, 1440, 0, 5, 5)):
+                with self.subTest(tool=tool.__name__, args=args), self.assertRaisesRegex(ValueError, "outside.*1440x900"):
+                    tool(*args)
+            self.assertEqual({call.args for call in run.call_args_list}, {("xdotool", "getdisplaygeometry")})
+            self.assertEqual((server.move(0, 0), server.move(1439, 899)), ("ok", "ok"))
+
+    def test_a_drag_that_fails_releases_the_button(self):
+        server = load_server()
+        for release in (b"", RuntimeError("the screen is gone")):
+            with mock.patch.object(server, "run", side_effect=[
+                    b"1440 900\n", subprocess.TimeoutExpired("xdotool", 30), release]) as run:
+                with self.assertRaises(subprocess.TimeoutExpired):  # the first error, not the second
+                    server.drag(1, 2, 3, 4)
+            self.assertEqual(run.call_args, mock.call("xdotool", "mouseup", "1"))
+            self.assertFalse(server.input_lock.locked())
+
+    def test_bad_click_and_scroll_counts_never_move_the_mouse(self):
+        server = load_server()
+        with mock.patch.object(server, "run") as run:
+            for value in (0, -1, 1.5, True):
+                with self.assertRaises(ValueError):
+                    server.click(50, 50, count=value)
+                with self.assertRaises(ValueError):
+                    server.scroll(50, 50, amount=value)
+            run.assert_not_called()
+
+    def test_a_long_scroll_is_fast_and_gets_more_time(self):
+        server = load_server()
+        with mock.patch.object(server, "run", return_value=b"1440 900\n") as run:
+            server.scroll(10, 20, "down", 3000)
+        args, timeout = run.call_args.args, run.call_args.kwargs["timeout"]
+        self.assertEqual(args[4:], ("click", "--delay", "10", "--repeat", "3000", "5"))
+        self.assertGreater(timeout, 3000 * 0.05)  # a step takes about 0.02 s
+
     def test_drag_rejects_a_negative_x_before_it_presses_the_button(self):
         server = load_server()
         with mock.patch.object(server, "run") as run:
@@ -472,9 +517,9 @@ class DesktopMcpTests(unittest.TestCase):
         server.SHARED_DISPLAY = ":101"
         for x2 in (0, 1, 2, 1439):
             with mock.patch.object(subprocess, "run") as run:
-                run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+                run.return_value = subprocess.CompletedProcess([], 0, b"1440 900", b"")
                 server.drag(400, 300, x2, 80)
-            drag, wait = (call.args[0] for call in run.call_args_list)
+            _, drag, wait = (call.args[0] for call in run.call_args_list)
             held = " ".join(drag).split("mousedown 1")[1].split("mouseup 1")[0]
             moves = [tuple(map(int, m.split()[:2])) for m in held.split("mousemove ")[1:]]
             self.assertEqual(moves[-1], (x2, 80))

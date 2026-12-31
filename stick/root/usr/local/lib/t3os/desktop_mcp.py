@@ -203,7 +203,7 @@ def run(*args: str, timeout: float = 30) -> bytes:
             raise RuntimeError("The window lost focus. The rest of the text was not typed.")
         calling.focus = focus
     d = display()
-    if args[0] == "xdotool":
+    if args[0] == "xdotool" and args[1] != "mouseup":
         check_stop("No further input was sent.")
     # xdotool reads text with the C library locale, which falls back to ASCII if SSH sent one this PC does not have.
     out = subprocess.run(args, env={**os.environ, "DISPLAY": d, "LC_ALL": "C.UTF-8"},
@@ -394,9 +394,21 @@ def action(stopped: str):
             del calling.screen, calling.focus
 
 
-def mouse(x: int, y: int, *args: str, wait_for: str = "") -> str:
+def mouse(x: int, y: int, *args: str, wait_for: str = "", target: tuple[int, int] | None = None,
+          timeout: float = 30) -> str:
     with action("The mouse did nothing."):
-        run("xdotool", "mousemove", str(x), str(y), *args)
+        width, height = map(int, run("xdotool", "getdisplaygeometry").split())
+        points = ((x, y), target) if target else ((x, y),)
+        for px, py in points:
+            if type(px) is not int or type(py) is not int or not (0 <= px < width and 0 <= py < height):
+                raise ValueError(f"({px}, {py}) is outside the screen, which is {width}x{height}")
+        try:
+            run("xdotool", "mousemove", str(x), str(y), *args, timeout=timeout)
+        except Exception:
+            if target:
+                with contextlib.suppress(Exception):
+                    run("xdotool", "mouseup", "1")
+            raise
         if wait_for:
             # Openbox can hold a button event back while the app already gets keys.
             # Xlib exits if the screen goes away, so it runs in a process of its own.
@@ -414,6 +426,8 @@ def click(x: int, y: int, button: str = "left", count: int = 1) -> str:
     """Move the mouse to (x, y) and click. button: left, middle, or right.
     count: 2 gives a double click."""
     number = BUTTONS[button]
+    if type(count) is not int or count < 1:
+        raise ValueError("click count must be a positive integer")
     return mouse(x, y, "click", "--repeat", str(count), number, wait_for=number)
 
 
@@ -434,7 +448,7 @@ def drag(x1: int, y1: int, x2: int, y2: int) -> str:
     end = [arg for x in (abs(x2 - 2), abs(x2 - 1), x2) for arg in ("mousemove", str(x), str(y2), "sleep", "0.02")]
     return mouse(x1, y1, "mousedown", "1", "sleep", "0.02",
                  "mousemove", str((x1 + x2) // 2), str((y1 + y2) // 2), "sleep", "0.02",
-                 *end, "mouseup", "1", wait_for="1")
+                 *end, "mouseup", "1", wait_for="1", target=(x2, y2))
 
 
 def type_keys(text: str) -> None:
@@ -528,7 +542,9 @@ def key(keys: str) -> str:
 @tool
 def scroll(x: int, y: int, direction: str = "down", amount: int = 3) -> str:
     """Scroll at (x, y). direction: up, down, left, or right. amount: number of wheel steps."""
-    return mouse(x, y, "click", "--repeat", str(amount), SCROLL[direction])
+    if type(amount) is not int or amount < 1:
+        raise ValueError("scroll amount must be a positive integer")
+    return mouse(x, y, "click", "--delay", "10", "--repeat", str(amount), SCROLL[direction], timeout=30 + amount / 10)
 
 
 @tool
