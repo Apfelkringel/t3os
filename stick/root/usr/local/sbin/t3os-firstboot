@@ -65,10 +65,11 @@ as_user() {
 # Ethernet port, else Wi-Fi, else a USB adapter (enx*), which can move to another
 # box. With no network card yet, use the machine ID.
 name() {
-  local nic mac host=$T3OS_HOSTNAME
+  local cards nic mac host=$T3OS_HOSTNAME
   if [[ -z $host ]]; then
-    nic=$(ls /sys/class/net | grep -m 1 -E '^e(n[^x]|th)' || ls /sys/class/net | grep -m 1 '^wl' ||
-      ls /sys/class/net | grep -m 1 '^enx' || true)
+    cards=$(ls /sys/class/net)
+    nic=$(grep -m 1 -E '^e(n[^x]|th)' <<<"$cards" || grep -m 1 '^wl' <<<"$cards" ||
+      grep -m 1 '^enx' <<<"$cards" || true)
     mac=$(tr -d : 2>/dev/null <"/sys/class/net/$nic/address" || cat /etc/machine-id)
     host=$T3OS_HOSTNAME_PREFIX-${mac: -4}
   fi
@@ -96,7 +97,7 @@ check_clock() {
 online() {
   until curl -sS -o /dev/null --max-time 10 https://pkgs.tailscale.com ||
     curl -sS -o /dev/null --max-time 10 https://archive.ubuntu.com; do
-    if ls /sys/class/net | grep -qE '^(e|wl)'; then
+    if grep -qE '^(e|wl)' <<<"$(ls /sys/class/net)"; then
       status "waiting for internet (Wi-Fi or Ethernet)"
     else
       status "waiting for internet: no network card found. Plug in a USB Ethernet adapter"

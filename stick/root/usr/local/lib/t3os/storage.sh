@@ -120,7 +120,7 @@ check_storage() {
   local vg volumes d
   storage_layout
   check_mount "/dev/$vg/home" /home
-  if has_volume t3 || [[ -e $state/t3.formatted ]]; then
+  if has_volume t3 || [[ -e ${state:?}/t3.formatted ]]; then
     check_mount "/dev/$vg/t3" /var/lib/t3
     for d in userdata runtime; do
       check_mount "/var/lib/t3/$d" "/home/${user:?}/.t3/$d"
@@ -129,7 +129,7 @@ check_storage() {
 }
 
 make_xfs() {
-  local dev=/dev/$vg/$1 stamp=$state/$1.formatted type
+  local dev=/dev/$vg/$1 stamp=${state:?}/$1.formatted type
   type=$(wipefs --no-act --noheadings --output TYPE "$dev")
   if mountpoint -q "$2"; then
     check_mount "$dev" "$2"
