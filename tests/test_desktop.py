@@ -586,6 +586,51 @@ class SpaceDaemonTests(unittest.TestCase):
         end(start("login")[1], set(), set())
         self.assertEqual(list(self.by_key.iterdir()), [])
 
+    def test_idle_reservation_blocks_starts_and_refuses_a_screen_still_starting(self):
+        space = self.space
+        server = space.Server(space.SOCK, space.Session)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+        entered, resume = threading.Event(), threading.Event()
+
+        def start(*args, **kwargs):
+            entered.set()
+            resume.wait(5)
+
+        self.mocks["in_space"].side_effect = start
+        with space.connect() as agent, space.connect() as other:
+            agent.settimeout(3)
+            other.settimeout(3)
+            try:
+                with space.connect() as setup:
+                    setup.settimeout(3)
+                    self.assertEqual(space.request(setup, {"op": "reserve"}), {"ok": True})
+                    agent.sendall(b'{"op":"create"}\n')
+                    self.assertFalse(entered.wait(0.2))
+                self.assertTrue(entered.wait(3))
+                self.assertIn("error", space.request(other, {"op": "reserve"}))
+            finally:
+                resume.set()
+            self.assertEqual(json.loads(agent.makefile().readline())["n"], 1)
+            self.assertIn("error", space.request(other, {"op": "reserve"}))
+
+    def test_restart_requires_an_idle_reservation_even_on_an_older_daemon(self):
+        space = self.space
+        run = self.mocks["subprocess"].run
+        with mock.patch.object(sys, "argv", ["t3os-space", "when-idle", "restart"]), \
+                mock.patch.object(space, "connect"), mock.patch.object(space, "request") as ask:
+            Path(space.SOCK).touch()
+            for reply in ({"error": "bad request reserve"}, {"error": "busy"}, {}):
+                ask.return_value = reply
+                with self.assertRaises(SystemExit) as stopped:
+                    space.main()
+                self.assertTrue(stopped.exception.code)
+                run.assert_not_called()
+            ask.return_value = {"ok": True}
+            space.main()
+            run.assert_called_once_with(["restart"], check=True)
+
     def test_a_number_that_something_else_uses_is_not_given_out(self):
         self.mocks["on_display"].side_effect = lambda n, kept: {4242: "7"} if n == 2 else {}
         with socket.create_server(("127.0.0.1", 0)) as program:

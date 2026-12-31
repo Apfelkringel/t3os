@@ -18,6 +18,7 @@ the file is by-key/<key>.<N>, which agent-shell.sh does not read.
 
   t3os-space daemon      run the daemon (the user service does this)
   t3os-space list        live spaces: N, display, VNC port, label
+  t3os-space when-idle COMMAND ...  run a setup command only while no space is open
   t3os-space view N      show space N full screen, view only. To take over: F8, Options,
                          Input, turn off "View only", OK
   t3os-space menu        openbox pipe menu: live spaces, Chrome, a terminal
@@ -553,6 +554,13 @@ class Session(socketserver.StreamRequestHandler):
                         reply = {"ok": True}
                     elif req["op"] == "list":
                         reply = {"spaces": {str(k): v for k, v in sorted(SPACES.live.items())}}
+                    elif req["op"] == "reserve" and n is None:
+                        with SPACES.lock:
+                            if len(SPACES.free) != MAX:  # includes screens still starting
+                                raise RuntimeError("Agent screens are in use. Run setup again when idle.")
+                            self.wfile.write(b'{"ok":true}\n')
+                            self.rfile.read(1)  # released by the setup connection closing or the daemon restarting
+                            return
                     else:
                         reply = {"error": f"bad request {req['op']}"}
                 except Exception as e:  # report to the caller and keep the session
@@ -627,6 +635,19 @@ def main() -> None:
     elif cmd == "list":
         for n, label in live().items():
             print(f"{n}\t{display(int(n))}\t{port(int(n))}\t{label}")
+    elif cmd == "when-idle" and len(sys.argv) > 2:
+        # A newly started service can still be sweeping screens from its previous run.
+        for _ in range(100):
+            if os.path.exists(SOCK):
+                break
+            time.sleep(0.1)
+        with connect() as conn:
+            reply = request(conn, {"op": "reserve"})
+            if reply.get("ok") is not True:
+                if reply.get("error") == "bad request reserve":
+                    sys.exit("This older screen service cannot reserve a restart. Reboot when idle, then retry setup.")
+                sys.exit(reply.get("error") or "Cannot check for open screens")
+            subprocess.run(sys.argv[2:], check=True)
     elif cmd == "view":
         n = int(sys.argv[2])
         os.execvp("xtigervncviewer", ["xtigervncviewer", "-FullScreen", "-ViewOnly",

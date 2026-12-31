@@ -60,9 +60,14 @@ r 'sudo tee /usr/local/bin/t3os-doctor >/dev/null && sudo chmod 755 /usr/local/b
 r 'sudo /usr/local/sbin/t3os-desktop-setup --enable-services >/dev/null'
 # Sandboxes need unprivileged user namespaces (see 90-t3os.conf).
 r 'sudo sysctl --system >/dev/null'
-# Again: an agent may have opened a screen during setup. Both restarts below
-# delete live screens.
-idle
+# A screen can still open after the first check. Reserve the idle daemon until each restart.
+restart() {
+  if [[ ${FORCE:-} == 1 ]]; then
+    r "$1"
+  else
+    r "t3os-space when-idle $1"
+  fi
+}
 # Setup adds the user to the GPU groups. The always-on user manager only sees new
 # groups after a restart, which also restarts the T3 server and tmux.
 groups=$(r 'uid=$(id -u) &&
@@ -72,7 +77,8 @@ groups=$(r 'uid=$(id -u) &&
 [[ -n $groups && $groups != - ]] || { echo "Cannot read the groups of the user manager" >&2; exit 1; }
 for group in render video kvm; do
   if [[ ,$groups, != *",$group,"* ]]; then
-    r 'sudo systemctl restart user@$(id -u).service'
+    r 'systemctl --user start t3os-spaced'
+    restart 'sudo systemctl restart user@$(id -u).service'
     sleep 3
     break
   fi
@@ -106,8 +112,8 @@ r 'systemctl --user daemon-reload &&
    export DISPLAY=:99 &&
    { xdpyinfo | grep -q " 1440x900 " ||
      { xrandr --newmode t3os-1440x900 0 1440 1440 1440 1440 900 900 900 900 2>/dev/null
-       xrandr --addmode VNC-0 t3os-1440x900 && xrandr --output VNC-0 --mode t3os-1440x900; }; } &&
-   systemctl --user restart t3os-wm t3os-panel t3os-spaced'
+       xrandr --addmode VNC-0 t3os-1440x900 && xrandr --output VNC-0 --mode t3os-1440x900; }; }'
+restart 'systemctl --user restart t3os-wm t3os-panel t3os-spaced'
 # Tailscale would replace a forward that the user made on this port.
 r 'forwards=$(tailscale serve status --json) || exit
    if ! grep -q "\"5999\":" <<<"$forwards"; then

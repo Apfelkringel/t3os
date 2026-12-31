@@ -670,7 +670,7 @@ class DesktopTests(unittest.TestCase):
         mocks = r"""
 set -eo pipefail
 id() { echo 1000; }
-systemctl() { echo 700; [[ $scenario != nopid ]]; }
+systemctl() { if [[ $1 == show ]]; then echo 700; [[ $scenario != nopid ]]; fi; }
 ps() { echo "$groups"; [[ $scenario != unknown ]]; }
 sudo() { echo "restarted"; }
 sleep() { :; }
@@ -892,10 +892,13 @@ export -f tailscale
                 self.assertEqual(config.read_text(), text)
 
     def test_desktop_restores_the_main_screen_after_each_viewer_resize(self):
-        setup = re.search(r"r '(systemctl --user daemon-reload[^']+)'", (STICK / "desktop.sh").read_text())[1]
+        script = (STICK / "desktop.sh").read_text()
+        setup = script[script.index("r 'systemctl --user daemon-reload"):script.index("\n# Tailscale would")]
         # As Xvnc does after a viewer changed the size: the name 1440x900 is in use, but not on VNC-0.
         # A mode of our own stays, and a second --addmode works.
         mocks = r"""
+r() { eval "$1"; }
+restart() { eval "$1"; }
 systemctl() { if [[ $2 == restart ]]; then echo restarted; fi; }
 xdpyinfo() { echo "  dimensions:    $size pixels (264x174 millimeters)"; }
 xrandr() {
