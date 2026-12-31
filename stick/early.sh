@@ -123,7 +123,7 @@ if mountpoint -q "$vars" && [ "${room% *}" -gt 0 ] && [ "${room#* }" -lt 4096 ];
 fi
 
 echo "t3os: installing on $(describe "$target"). Other disks stay as they are."
-config=$(sed "s|@DISK@|/dev/$target|; s|update_nvram: true|update_nvram: $nvram|" /autoinstall.yaml)
+config=$(sed "/^[[:space:]]*match: /s|@DISK@|/dev/$target|; /^[[:space:]]*grub: /s|update_nvram: true|update_nvram: $nvram|" /autoinstall.yaml)
 printf '%s\n' "$config" >/autoinstall.yaml
 describe "$target" >/run/t3os/disk || true
 draw step 2

@@ -50,7 +50,8 @@ class DiskGuardTests(unittest.TestCase):
         """The disk that early.sh gives to the installer, or its message when it stops."""
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp, "autoinstall.yaml")
-            shutil.copy(STICK / "autoinstall.yaml", config)
+            before = (STICK / "autoinstall.yaml").read_text().replace("@NAME@", '"Office @DISK@ update_nvram: true"')
+            config.write_text(before)
             card = Path(tmp, "mmcblk1/device")
             card.mkdir(parents=True)
             (card / "type").write_text("SD\n")
@@ -91,14 +92,16 @@ class DiskGuardTests(unittest.TestCase):
                 ["sh", "-c", PROBES + GUARD], input=f"autoinstall {flag} ---\n", text=True, capture_output=True,
                 env={"disks": "\n".join((stick, *disks)), "full": full, "layout": layout, "boot": boot,
                      "answers": str(config), "sys": tmp, "room": room, "probe": str(probe), "PATH": os.environ["PATH"]})
-            before, after = (path.read_text() for path in (STICK / "autoinstall.yaml", config))
+            after = config.read_text()
             if result.returncode:
                 self.assertEqual(after, before, "stopped, but the installer has a disk")
                 return result.stderr
             disk = result.stdout.split("installing on /dev/")[1].split()[0]
-            self.assertEqual(after.replace("nvram: false", "nvram: true"), before.replace("@DISK@", f"/dev/{disk}"))
-            self.assertEqual("update_nvram: false" in after, Path(tmp, "read-only").exists())
-            return disk + " without a boot entry" * ("update_nvram: true" not in after)
+            expected = before.replace('path: "@DISK@"', f'path: "/dev/{disk}"')
+            if Path(tmp, "read-only").exists():
+                expected = expected.replace("grub: {update_nvram: true}", "grub: {update_nvram: false}")
+            self.assertEqual(after, expected)
+            return disk + " without a boot entry" * ("update_nvram: false" in after)
 
     def test_a_full_firmware_does_not_stop_the_install_after_the_erase(self):
         for room in ("262044 196328", "262044 4096", "0 0"):  # the last one does not say what is free

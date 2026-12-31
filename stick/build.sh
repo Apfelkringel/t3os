@@ -464,7 +464,7 @@ fi
 title=${release/ (/, }
 python3 - "$here/grub.cfg" "${EXTRA_CMDLINE:-}" "${title%)}" >"$stage/grub.cfg" <<'PY'
 import sys
-print(open(sys.argv[1]).read().replace("@EXTRA_CMDLINE@", sys.argv[2]).replace("@RELEASE@", sys.argv[3]), end="")
+print(open(sys.argv[1]).read().replace("@RELEASE@", sys.argv[3]).replace("@EXTRA_CMDLINE@", sys.argv[2]), end="")
 PY
 
 maps=(-map "$stage/autoinstall.yaml" /autoinstall.yaml

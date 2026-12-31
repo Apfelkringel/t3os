@@ -304,8 +304,9 @@ class LayerTests(unittest.TestCase):
 
     def test_keep_placeholder_text_in_a_real_name(self):
         name = "Office @TIMEZONE@ @PASSWORD_HASH@"
-        result = self.build(T3OS_LAYER=str(self.tmp / "id.pub"), T3OS_NAME=name)
+        result = self.build(T3OS_LAYER=str(self.tmp / "id.pub"), T3OS_NAME=name, EXTRA_CMDLINE="x=@RELEASE@")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(" x=@RELEASE@ ", (self.cache / "stage/grub.cfg").read_text())
         self.assertIn(f'realname: "{name}"', (self.cache / "stage/autoinstall.yaml").read_text())
 
     def test_names_survive_a_computer_without_utf8(self):
