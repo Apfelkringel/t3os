@@ -9,7 +9,7 @@
 # or with no name. If the PC gets a new address, for example after a restart,
 # wait.sh finds it again. Ends with "ready: <address>".
 # Exit codes: 0 ready, 2 ready with something missing (failed steps, Tailscale
-# not joined, or no final status), 1 not ready after 90 minutes.
+# not joined, or no final status), 1 not ready after 90 minutes or find.sh error.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 user=${1:?usage: wait.sh <user> <build-id> [<name>] [<ssh option>...]}
@@ -35,9 +35,15 @@ ask() { # <address> [<ssh option>]...
   python3 -c 'import os, signal, sys; signal.alarm(30); os.execvp("ssh", ["ssh", *sys.argv[1:]])' \
     -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="$known" "$@" "$user@$address" '
-    cat /etc/t3os/build-id; hostname; echo "$(sed -n "s/^  t3os: //p" /etc/issue /etc/issue.d/t3os.issue)"
+    issue=/etc/issue.d/t3os.issue
+    [ -e "$issue" ] || issue=/etc/issue
+    cat /etc/t3os/build-id; hostname; echo "$(sed -n "s/^  t3os: //p" "$issue" | tail -n 1)"
     if [ -e /var/lib/t3os/done ] && [ "$(systemctl show -p ConditionResult --value t3os-firstboot)" = no ]; then
-      [ "$(cut -d. -f1 /proc/uptime)" -le '"$((SECONDS + 30))"' ] || echo earlier
+      limit='"$((SECONDS + 30))"'
+      up=$(cut -d. -f1 /proc/uptime)
+      done_at=$(stat -c %Y /var/lib/t3os/done) || exit 1
+      done_age=$(($(date +%s) - done_at))
+      { [ "$up" -le "$limit" ] && [ "$done_age" -ge -30 ] && [ "$done_age" -le "$limit" ]; } || echo earlier
       echo restarted
     fi' </dev/null
 } 2>/dev/null
@@ -62,17 +68,29 @@ ours() { # <reply of ask>
 }
 say() { printf '%3d min  %s\n' $((SECONDS / 60)) "$*"; }
 
+find_err=$(mktemp)
+trap 'rm -f "$find_err"' EXIT
+
 address='' last='' misses=0 changed=$SECONDS warned='' old=''
 say "waiting for the PC (no network while Ubuntu installs)"
 while ((SECONDS < 5400)); do
   if [[ -z $address ]]; then
     pending=''
-    for found in $("$here/find.sh" 2>/dev/null | cut -d' ' -f1); do
+    find_rc=0
+    found_list=$("$here/find.sh" 2>"$find_err") || find_rc=$?
+    if ((find_rc > 1)); then
+      echo "wait: find.sh failed (exit $find_rc)" >&2
+      cat "$find_err" >&2
+      exit 1
+    fi
+    ((find_rc == 0)) || found_list=
+    while IFS=' ' read -r found _; do
+      [[ -n $found ]] || continue
       reply=$(ask "$found" "$@") && ours "$reply" || continue
       address=$found
       say "found PC at $address"
       break
-    done
+    done <<<"$found_list"
     [[ -n $address ]] || reply=$pending
   elif ! reply=$(ask "$address" "$@") || ! ours "$reply"; then
     reply=''

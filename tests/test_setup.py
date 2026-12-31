@@ -505,7 +505,7 @@ class SecretTests(unittest.TestCase):
 class WaitTests(unittest.TestCase):
     """One answer per try, and optionally a second PC that always gives the same answer."""
 
-    def wait(self, *answers, args=("box", "-i", "key"), second=""):
+    def wait(self, *answers, args=("box", "-i", "key"), second="", find=""):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "second").write_text(second)
@@ -527,12 +527,21 @@ echo $((n + 1)) >n
 sed 1d "answer$n"
 """)
             (tmp / "ssh").chmod(0o755)
-            (tmp / "find.sh").write_text('#!/bin/bash\nsed -n "1s/$/ lan/p" "$TMP/answer$(cat "$TMP/n" 2>/dev/null || echo 0)"\n'
+            (tmp / "find.sh").write_text('#!/bin/bash\n' + find + '\nsed -n "1s/$/ lan/p" "$TMP/answer$(cat "$TMP/n" 2>/dev/null || echo 0)"\n'
                                          'sed -n "1s/$/ lan/p" "$TMP/second"\n')
             (tmp / "find.sh").chmod(0o755)
             script = mocks + (STICK / "wait.sh").read_text()
             return subprocess.run(["bash", "-c", script, "wait", "sam", "build-1", *args],
                                   env={"NO_KEY": "" if "key" in args else "1", "TMP": str(tmp), "HOME": str(tmp), "PATH": f"{tmp}:{os.environ['PATH']}"}, capture_output=True, text=True)
+
+    def test_only_a_temporary_search_failure_gets_retried(self):
+        answer = "192.0.2.5\nbuild-1\nbox\nready: x\nrestarted\n"
+        result = self.wait(answer, find='[ -f searched ] || { touch searched; exit 1; }')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        failed = self.wait(answer, find='echo "no host key" >&2; exit 2')
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("no host key", failed.stderr)
+        self.assertNotIn("90 minutes", failed.stderr)
 
     def test_it_follows_the_steps_and_a_new_address_until_the_last_restart(self):
         result = self.wait("192.0.2.5\nbuild-1\nt3os\nfirst boot pending\n", "192.0.2.5\nbuild-1\nbox\ninstalling packages\n",
@@ -601,12 +610,18 @@ sed 1d "answer$n"
                                "var/lib/t3os/done": "", "proc/uptime": "300.25 1200.50\n"}.items():
                 Path(tmp, name).parent.mkdir(parents=True, exist_ok=True)
                 Path(tmp, name).write_text(text)
-            for waited, condition, end in ((269, "no", "earlier\nrestarted\n"), (270, "no", "restarted\n"), (269, "yes", "")):
-                with self.subTest(waited=waited, condition=condition):
+            for waited, condition, age, end in ((269, "no", 60, "earlier\nrestarted\n"), (270, "no", 60, "restarted\n"),
+                                                 (269, "yes", 60, ""), (270, "no", 3600, "earlier\nrestarted\n")):
+                with self.subTest(waited=waited, condition=condition, age=age):
                     code = re.sub(r"/(etc|var|proc)/", rf"{tmp}/\1/", ask.replace("""'"$((SECONDS + 30))"'""", str(waited + 30)))
-                    result = subprocess.run(["bash", "-c", f"systemctl() {{ echo {condition}; }}; hostname() {{ echo box; }}\n{code}"],
+                    mocks = f"systemctl() {{ echo {condition}; }}; hostname() {{ echo box; }}\nstat() {{ echo $(($(date +%s) - {age})); }}\n"
+                    result = subprocess.run(["bash", "-c", mocks + code],
                                             capture_output=True, text=True)
                     self.assertEqual(result.stdout, "build-1\nbox\nready: x\n" + end, result.stderr)
+            Path(tmp, "etc/issue.d").mkdir()
+            Path(tmp, "etc/issue.d/t3os.issue").write_text("  t3os: incomplete\n")
+            result = subprocess.run(["bash", "-c", mocks + code], capture_output=True, text=True)
+            self.assertEqual(result.stdout, "build-1\nbox\nincomplete\n" + end, result.stderr)
 
     def test_it_leaves_a_pc_that_gets_another_name(self):
         # Two PCs from one stick. The first one found is not the one that we wait for.
