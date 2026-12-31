@@ -21,7 +21,7 @@ if [ -s "$conf/wallpaper.png" ]; then
     touch -r "$conf/wallpaper.png" "$image.$$.date" &&
       magick "$conf/wallpaper.png" -resize "$size^" -gravity center -extent "$size" -depth 8 "png:$image.$$" &&
       touch -r "$image.$$.date" "$image.$$" && mv -f "$image.$$" "$image"
-    rm -f "$image.$$.date"
+    rm -f "$image.$$" "$image.$$.date"
   fi
 elif [ "$1" = main ]; then
   # The version and the name of this PC, in the color that stick/desktop.sh got.
@@ -31,8 +31,10 @@ elif [ "$1" = main ]; then
   magick "$art/desktop.png" -gravity north -font "$art/../fonts/t3os/IBMPlexSansCondensed-Medium.ttf" \
     -undercolor '#26242b' -pointsize 24 -fill white -annotate +0+492 "$release" \
     -fill "${color:-white}" -annotate +0+534 "$(uname -n)" "png:$image.$$" && mv -f "$image.$$" "$image"
+  rm -f "$image.$$"
 else
   image=$art/desktop.png
 fi
+[ -s "$image" ] || image=$art/desktop.png
 feh --no-fehbg --bg-fill "$image"
 exec tint2 -c /etc/xdg/t3os/tint2rc

@@ -64,6 +64,25 @@ class DesktopTests(unittest.TestCase):
             text = (fonts / f"OFL-{font.stem.split('-')[0]}.txt").read_text()
             self.assertIn("SIL OPEN FONT LICENSE", text)
 
+    def test_a_picture_that_magick_cannot_read_gives_the_default_one(self):
+        for screen in ("agent", "main"):
+            for own_picture in (True, False):
+                with self.subTest(screen=screen, own_picture=own_picture), tempfile.TemporaryDirectory() as tmp:
+                    home = Path(tmp)
+                    tools = home / "bin"
+                    tools.mkdir()
+                    for name, body in {"xrdb": "", "tint2": "", "feh": 'for last; do :; done; echo "$last"',
+                                       "magick": 'for last; do :; done; echo half >"${last#png:}"; exit 1'}.items():
+                        (tools / name).write_text("#!/bin/sh\n" + body + "\n")
+                        (tools / name).chmod(0o755)
+                    if own_picture:
+                        (home / ".config/t3os").mkdir(parents=True)
+                        (home / ".config/t3os/wallpaper.png").write_text("half")
+                    result = subprocess.run(["sh", str(ROOT / "usr/local/lib/t3os/panel"), screen], text=True,
+                                            capture_output=True, env={"HOME": tmp, "PATH": f"{tools}:{os.environ['PATH']}"})
+                    self.assertEqual(result.stdout, "/usr/local/share/t3os/desktop.png\n", result.stderr)
+                    self.assertEqual(list((home / ".cache/t3os").iterdir()), [])
+
     def test_a_new_picture_replaces_the_old_one_also_when_its_file_is_older(self):
         with tempfile.TemporaryDirectory() as tmp:
             home, tools = Path(tmp, "home"), Path(tmp, "bin")
