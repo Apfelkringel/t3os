@@ -1493,7 +1493,7 @@ def probe_command(target: str) -> List[str]:
     remote = "cd /; python3 - --probe"
     if target != "local":
         return ["ssh", "-T", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_TIMEOUT}",
-                "-o", "LogLevel=ERROR", target, remote]
+                "-o", "LogLevel=ERROR", "--", target, remote]
     # Copy what sshd gives a non-interactive command, so `local` means the same:
     # systemctl --user needs the runtime folder, and SSH_CLIENT makes Bash read
     # ~/.bashrc, where the PATH for node and pnpm is. `cd /`, because in a project

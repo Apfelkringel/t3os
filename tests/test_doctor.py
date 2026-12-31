@@ -891,6 +891,10 @@ class ParserTests(unittest.TestCase):
 
 
 class MultiHostTests(unittest.TestCase):
+    def test_the_host_name_follows_the_end_of_ssh_options(self):
+        command = doctor.probe_command("-test-box")
+        self.assertEqual(command[-3:-1], ["--", "-test-box"])
+
     def test_malformed_or_truncated_ssh_reply_does_not_break_other_hosts(self):
         good_payload = json.dumps({
             "hostname": "good-box",
