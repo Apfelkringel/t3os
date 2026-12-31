@@ -172,8 +172,10 @@ PY
 mount -t overlay overlay -o lowerdir=upper:lower2:lower1,upperdir=check,workdir=check-tmp,volatile root
 query='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n'
 export LC_ALL=C
-comm -13 <(dpkg-query --admindir=base/var/lib/dpkg -W -f "$query" | sort) \
-  <(dpkg-query --admindir=root/var/lib/dpkg -W -f "$query" | sort) >packages.txt
+for tree in base root; do
+  dpkg-query --admindir="$tree/var/lib/dpkg" -W -f "$query" | sort >"$tree.packages"
+done
+comm -13 base.packages root.packages >packages.txt
 
 # A bad layer must fail here, not on a PC.
 diff -r base/etc/apt/sources.list.d root/etc/apt/sources.list.d || fail "there are package sources that are not Ubuntu's"

@@ -406,6 +406,26 @@ cat "$data/build-id" "$data/settings" >"$out"
             if name != "browser_packages":  # the browsers ask for these themselves
                 self.assertRegex(box, rf"\$\{{?{name}\b")
 
+    def test_partial_package_queries_do_not_produce_a_manifest(self):
+        layer = (STICK / "layer.sh").read_text()
+        manifest = layer[layer.index("query="):layer.index("# A bad layer")]
+        script = r"""set -euo pipefail
+dpkg-query() {
+  echo common
+  if [[ $1 == --admindir=root/* ]]; then echo added; fi
+  [[ $1 != --admindir="$bad"/* ]]
+}
+""" + manifest
+        out = self.tmp / "packages.txt"
+        for bad in ("base", "root", "none"):
+            result = subprocess.run(["bash", "-c", script], cwd=self.tmp, env={"bad": bad},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, bad == "none", result.stderr)
+            if bad == "none":
+                self.assertEqual(out.read_text(), "added\n")
+            else:
+                self.assertFalse(out.exists())
+
     def test_a_failed_download_keeps_the_key_of_github(self):
         apt = self.tmp / "apt"
         (apt / "sources.list.d").mkdir(parents=True)
