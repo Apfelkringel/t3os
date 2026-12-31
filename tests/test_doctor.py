@@ -540,6 +540,32 @@ class DesktopMcpTests(unittest.TestCase):
                     self.assertEqual(doctor.screen_desktop_mcp(box), (doctor.OK, "Claude Code and Codex"))
 
 
+    def test_mcp_tools_rejects_failed_initialize_or_nonzero_exit_despite_tools_list(self):
+        init_ok = json.dumps({"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": "2025-06-18"}})
+        init_err = json.dumps({"jsonrpc": "2.0", "id": 0, "error": {"code": -32600, "message": "unsupported protocol"}})
+        tools_ok = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "screenshot"}]}})
+        tools_err = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "tools failed"}})
+
+        for name, rc, stdout, stderr, expected_tools, expected_err in (
+            ("valid", 0, f"{init_ok}\n{tools_ok}\n", "", ["screenshot"], ""),
+            ("init_error", 0, f"{init_err}\n{tools_ok}\n", "", [], "unsupported protocol"),
+            ("missing_init", 0, f"{tools_ok}\n", "", [], "initialize"),
+            ("bad_init", 0, '{"id":0,"result":{}}\n' + tools_ok, "", [], "initialize"),
+            ("bad_tools", 0, init_ok + '\n{"id":1,"result":{"tools":[null]}}', "", [], "tools/list"),
+            ("nonzero_exit", 1, f"{init_ok}\n{tools_ok}\n", "crashed on shutdown\n", [], "crashed on shutdown"),
+            ("nonzero_exit_no_stderr", 2, f"{init_ok}\n{tools_ok}\n", "", [], "exit 2"),
+            ("tools_error", 0, f"{init_ok}\n{tools_err}\n", "", [], "tools failed"),
+        ):
+            proc = subprocess.CompletedProcess(["/usr/bin/python3", doctor.DESKTOP_MCP], rc, stdout, stderr)
+            with self.subTest(case=name), mock.patch.object(doctor.subprocess, "run", return_value=proc):
+                tools, error = doctor.mcp_tools(["/usr/bin/python3", doctor.DESKTOP_MCP], {})
+                self.assertEqual(tools, expected_tools)
+                if expected_err:
+                    self.assertIn(expected_err, error)
+                else:
+                    self.assertEqual(error, "")
+
+
 class ParserTests(unittest.TestCase):
     def test_parse_etime(self):
         self.assertEqual(doctor.parse_etime("05:09"), 309)

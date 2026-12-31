@@ -862,14 +862,28 @@ def mcp_tools(command: List[str], env: Dict[str, str]) -> Tuple[List[str], str]:
                               capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as error:
         return [], str(error)
+    if proc.returncode:
+        return [], last_line(proc.stderr) or f"exit {proc.returncode}"
+    replies = {}
     for line in proc.stdout.splitlines():
         try:
             reply = json.loads(line)
         except ValueError:
             continue
-        if reply.get("id") == 1:
-            return [t["name"] for t in reply.get("result", {}).get("tools", [])], ""
-    return [], last_line(proc.stderr) or f"exit {proc.returncode}"
+        if isinstance(reply, dict) and type(reply.get("id")) is int:
+            replies.setdefault(reply["id"], reply)
+    for number, method in enumerate(("initialize", "tools/list")):
+        reply = replies.get(number, {})
+        error = reply.get("error")
+        if "error" in reply or not isinstance(reply.get("result"), dict):
+            message = error.get("message") if isinstance(error, dict) else None
+            return [], message if isinstance(message, str) and message else f"{method} failed"
+    if not isinstance(replies[0]["result"].get("protocolVersion"), str):
+        return [], "invalid initialize reply"
+    tools = replies[1]["result"].get("tools")
+    if not isinstance(tools, list) or not all(isinstance(t, dict) and isinstance(t.get("name"), str) for t in tools):
+        return [], "invalid tools/list reply"
+    return [t["name"] for t in tools], ""
 
 
 def desktop_mcp_command(entry: object) -> Optional[List[str]]:
