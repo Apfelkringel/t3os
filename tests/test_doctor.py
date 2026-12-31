@@ -453,6 +453,8 @@ class DesktopMcpTests(unittest.TestCase):
             (box.home / ".codex").mkdir()
             for text, status, detail, started in (
                 (settings, doctor.OK, "Claude Code and Codex", 1),
+                (settings.replace("[mcp_servers.desktop]", '[mcp_servers . "desktop"]'), doctor.OK, "Claude Code and Codex", 1),
+                (settings.replace("default_tools_approval_mode", '"default_tools_approval_mode"'), doctor.OK, "Claude Code and Codex", 1),
                 (settings.replace("/usr/bin/", ""), doctor.FAIL, "Codex must start", 1),
                 (settings.replace("default_", "  default_").replace('["', '["-u", "'), doctor.OK, "Claude Code and Codex", 2),
                 ("", doctor.FAIL, "not set up in Codex", 1),
@@ -566,6 +568,47 @@ class DesktopMcpTests(unittest.TestCase):
                     self.assertEqual(error, "")
 
 
+class ConfigProbeTests(unittest.TestCase):
+    def test_only_active_hooks_in_the_right_sections_count(self):
+        box = mock.Mock(plain={}, env={}, t3_env=[])
+        hook = doctor.AGENT_SHELL
+        cmd = f'echo \'. {hook}\' >> "$CLAUDE_ENV_FILE"'
+        good = f'[features]\nshell_snapshot = false\n[shell_environment_policy.set]\nBASH_ENV = "{hook}"\nT3OS_AGENT = "codex"\n'
+        other = f"features.shell_snapshot=false\n[shell_environment_policy]\nset={{BASH_ENV='{hook}',T3OS_AGENT='codex'}}\n"
+        cases = [
+            (cmd, good, doctor.OK), ("# " + hook, good, doctor.WARN), (hook + ".disabled", good, doctor.WARN),
+            (cmd, "# " + good.replace("\n", "\n# "), doctor.WARN),
+            (cmd, 'developer_instructions = """\n' + good + '"""\n', doctor.WARN),
+            (cmd, good.replace("[features]", "[other]"), doctor.WARN),
+        ]
+        if sys.version_info >= (3, 11):
+            cases.append((cmd, other, doctor.OK))
+        for command, text, expected in cases:
+            data = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
+            with self.subTest(command=command, settings=text), mock.patch.object(doctor.os.path, "isfile", return_value=True), \
+                    mock.patch.object(doctor, "read", side_effect=[json.dumps(data), text]):
+                status, detail = doctor.screen_agent_shell(box)
+                self.assertEqual(status, expected, detail)
+        for broken in ("{", "[]", '{"hooks":{"SessionStart":4}}'):
+            with mock.patch.object(doctor.os.path, "isfile", return_value=True), \
+                    mock.patch.object(doctor, "read", side_effect=[broken, good]):
+                self.assertEqual(doctor.screen_agent_shell(box)[0], doctor.WARN)
+
+    def test_a_reference_to_a_missing_manifest_is_not_a_loaded_copy(self):
+        box = mock.Mock(home=Path("/home/tester"))
+        with mock.patch.object(doctor, "read", side_effect=lambda p: "" if p == doctor.MANIFEST else str(doctor.MANIFEST)):
+            self.assertEqual(doctor.manifest_linked(box)[0], doctor.WARN)
+
+    def test_quoted_keys_and_non_object_settings(self):
+        text = '"sandbox_mode" = "workspace-write"\n\'approval_policy\' = "\\u006eever"\n'
+        self.assertEqual(doctor.toml_top(text, "sandbox_mode"), "workspace-write")
+        self.assertEqual(doctor.toml_top(text, "approval_policy"), "never")
+        box = mock.Mock(home=Path("/test"), claude=[])
+        with mock.patch.object(doctor, "read", return_value=""):
+            self.assertEqual(doctor.sandbox_harness(box)[0], doctor.SKIP)
+            self.assertEqual(doctor.shell_claude(box)[0], doctor.SKIP)
+
+
 class ParserTests(unittest.TestCase):
     def test_parse_etime(self):
         self.assertEqual(doctor.parse_etime("05:09"), 309)
@@ -665,7 +708,6 @@ class ParserTests(unittest.TestCase):
         self.assertIn("DNS", detail)
         self.assertEqual(doctor.connect_log_status(down + up)[0], doctor.OK)
 
-    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib")
     def test_codex_needs_the_current_manifest_or_a_user_link(self):
         box = object.__new__(doctor.Box)
         box.home = Path("/home/tester")
@@ -681,6 +723,8 @@ class ParserTests(unittest.TestCase):
             files[doctor.CODEX_MANAGED] = "# Managed\n" + setting + "\n[features]\nshell_snapshot = false\n"
             self.assertEqual(doctor.manifest_linked(box)[0], doctor.OK)
             files[doctor.CODEX_MANAGED] = ""
+            files[box.home / ".codex/AGENTS.md"] = f"An old file was {doctor.MANIFEST}"
+            self.assertEqual(doctor.manifest_linked(box)[0], doctor.WARN)
             files[box.home / ".codex/AGENTS.md"] = str(doctor.MANIFEST)
             self.assertEqual(doctor.manifest_linked(box)[0], doctor.OK)
 
