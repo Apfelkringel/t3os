@@ -665,6 +665,56 @@ sed 1d "answer$n"
 
 class DesktopTests(unittest.TestCase):
     @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
+    def test_codex_must_report_an_enabled_desktop(self):
+        setup = (STICK / "desktop.sh").read_text().split('echo "== $name: desktop checks"\n')[1]
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home) / ".codex/config.toml"
+            config.parent.mkdir()
+            codex = Path(home) / "codex"
+            codex.write_text('#!/bin/sh\necho "$reply"\nexit "$rc"\n')
+            codex.chmod(0o755)
+            for enabled, reply, rc, ready in ((True, True, 0, True), (False, True, 0, False),
+                                             (True, False, 0, False), (True, True, 1, False)):
+                config.write_text(f'[mcp_servers.desktop]\nenabled = {str(enabled).lower()}\n'
+                                  'command = "/usr/bin/python3"\ndefault_tools_approval_mode = "approve"\n')
+                env = {"HOME": home, "PATH": home + os.pathsep + os.environ["PATH"],
+                       "reply": json.dumps({"enabled": reply}), "rc": str(rc)}
+                command = 'r() { bash -c "$1"; }\n' + setup[setup.rfind("\nr '"):]
+                with self.subTest(enabled=enabled, reply=reply, rc=rc):
+                    result = subprocess.run(["bash", "-c", command], env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, ready, result.stderr)
+                    self.assertEqual("codex desktop MCP: ok" in result.stdout, ready)
+
+    def test_claude_keeps_the_old_registration_when_the_new_one_fails(self):
+        script = (STICK / "desktop.sh").read_text().split("# Migrate the old Claude registration", 1)[1]
+        setup = script[script.index("\nr '"):script.index("\n# Codex")]
+        mock = r"""#!/bin/sh
+    case "$2" in
+        remove) mv desktop old ;;
+        add) exit 7 ;;
+        add-json) cat >desktop ;;
+        *) exit 98 ;;
+    esac
+"""
+        with tempfile.TemporaryDirectory() as home:
+            claude = Path(home, "claude")
+            claude.write_text(mock)
+            claude.chmod(0o755)
+            old = {"type": "stdio", "command": "/opt/t3os/desktop-mcp/bin/python",
+                   "args": ["/usr/local/lib/t3os/desktop_mcp.py"], "env": {"TEST": "kept"}}
+            config = Path(home, ".claude.json")
+            config.write_text(json.dumps({"mcpServers": {"desktop": old}}))
+            entry = Path(home, "desktop")
+            entry.write_text(json.dumps(old))
+            # Run the test double without a login shell or any of the user's startup files.
+            setup = setup.replace("bash -lc", "bash -c")
+            result = subprocess.run(["bash", "-c", 'r() { bash -c "$1"; }\n' + setup], cwd=home, capture_output=True,
+                                    text=True, env={"HOME": home, "PATH": home + os.pathsep + os.environ["PATH"]})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(Path(home, "old").exists(), result.stderr)
+            self.assertEqual(json.loads(entry.read_text()), old)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
     def test_codex_setup_keeps_edits_and_survives_a_full_disk(self):
         setup = (STICK / "desktop.sh").read_text()
         writer = setup.split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
@@ -750,7 +800,7 @@ tar() { :; }
 
     def test_the_main_screen_does_not_replace_a_forward_of_the_user(self):
         share = (STICK / "desktop.sh").read_text().split("restart t3os-wm t3os-panel t3os-spaced'\n", 1)[1] \
-            .split("\n# Re-added every run", 1)[0]
+            .split("\n# Migrate the old Claude registration", 1)[0]
         mocks = """
 r() { bash -c "$1"; }
 tailscale() { if [[ $* == "serve status --json" ]]; then echo "$forwards"; else echo "$*" >&2; fi; }

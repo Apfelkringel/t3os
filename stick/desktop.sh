@@ -105,9 +105,30 @@ r 'forwards=$(tailscale serve status --json) || exit
    elif ! grep -A1 "\"5999\":" <<<"$forwards" | grep -q "\"localhost:5999\""; then
      echo "VNC not shared: this box already forwards port 5999 to something else"; fi' ||
   echo "VNC not shared yet: the box is not on the tailnet"
-# Re-added every run, so boxes that ran it from the old /opt/t3os/desktop-mcp
-# venv move to the system python3. Running sessions keep their old server.
-r 'bash -lc "claude mcp remove --scope user desktop >/dev/null 2>&1; claude mcp add --scope user desktop -- /usr/bin/python3 /usr/local/lib/t3os/desktop_mcp.py >/dev/null"'
+# Migrate the old Claude registration without losing it if the new one fails.
+r 'bash -lc "python3 -"' <<'PY'
+import json, os, subprocess
+from pathlib import Path
+
+config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
+settings = json.loads(config.read_bytes()) if config.exists() else {}
+old = settings.get("mcpServers", {}).get("desktop")
+command, script = "/usr/bin/python3", "/usr/local/lib/t3os/desktop_mcp.py"
+if old is not None:
+    if old.get("command") == command and old.get("args") in ([script], ["-u", script]):
+        raise SystemExit(0)
+    if old.get("command") != "/opt/t3os/desktop-mcp/bin/python":
+        raise SystemExit("Claude already has a custom desktop server. Check its settings before running desktop.sh.")
+    subprocess.run(["claude", "mcp", "remove", "--scope", "user", "desktop"], check=True, stdout=subprocess.DEVNULL)
+try:
+    subprocess.run(["claude", "mcp", "add", "--scope", "user", "desktop", "--", command, script],
+                   check=True, stdout=subprocess.DEVNULL)
+except (OSError, subprocess.CalledProcessError):
+    if old is not None:
+        subprocess.run(["claude", "mcp", "add-json", "--scope", "user", "desktop", "-"],
+                       input=json.dumps(old).encode(), check=True, stdout=subprocess.DEVNULL)
+    raise
+PY
 # Codex asks before each MCP call, and `codex exec` cannot answer, so its
 # desktop calls failed. The tools only touch the session's own screen, so
 # approve them without asking.
@@ -174,4 +195,15 @@ echo "== $name: desktop checks"
 r 'unshare -Ur true && echo "user namespaces: ok"'
 r 'test -S /tmp/t3os-spaces/ctl.sock && echo "space daemon: ok"'
 r 'bash -lc "claude mcp get desktop"' | grep -E "Status|desktop"
-r 'codex mcp get desktop 2>&1 | grep -E "enabled|approval"; grep -A4 "^[[:space:]]*\[mcp_servers.desktop\]" ~/.codex/config.toml | grep -q "approval_mode = \"approve\"" && echo "codex desktop MCP: ok"'
+r 'python3 -' <<'PY'
+import json, subprocess, tomllib
+from pathlib import Path
+
+active = json.loads(subprocess.check_output(["codex", "mcp", "get", "desktop", "--json"]))
+entry = tomllib.loads((Path.home() / ".codex/config.toml").read_text())["mcp_servers"]["desktop"]
+if active.get("enabled") is not True or entry.get("enabled", True) is not True:
+    raise SystemExit("codex desktop MCP: disabled")
+if entry.get("default_tools_approval_mode") != "approve":
+    raise SystemExit("codex desktop MCP: approval required")
+print("codex desktop MCP: ok")
+PY
