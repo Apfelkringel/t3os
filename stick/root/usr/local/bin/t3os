@@ -423,6 +423,49 @@ def guide(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- feedback
 
 
+WIFI_FIELDS = set("""network version renderer wifis match name driver macaddress set-name optional critical access-points
+    password auth key-management method identity anonymous-identity ca-certificate client-certificate client-key
+    client-key-password phase2-auth mode bssid band channel hidden networkmanager wakeonwlan regulatory-domain
+    dhcp4 dhcp6 dhcp4-overrides dhcp6-overrides accept-ra link-local addresses gateway4 gateway6 nameservers search
+    routes to via metric on-link route-metric use-dns use-routes mtu""".split())
+
+
+def wifi_strings(text: str) -> List[str]:
+    """A quoted YAML text as it is in the file, and as the text that it stands for."""
+    raw = text[1:-1]
+    if text[0] == "'":
+        return [raw, raw.replace("''", "'")]
+    try:
+        return [raw, json.loads(text)]
+    except ValueError:  # YAML has more escapes than JSON, and people write a single backslash
+        return [raw, re.sub(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U(00(?:0[0-9a-fA-F]|10)[0-9a-fA-F]{4})|(.))",
+                            lambda m: m[4] or chr(int(m[1] or m[2] or m[3], 16)), raw)]
+
+
+def wifi_secrets(text: str) -> List[str]:
+    """The names, passwords and logins in wifi.yaml, with each kind of YAML quotes or none. People edit it by
+    hand, so it can have errors. One text too many is better than a password in a report."""
+    found = []
+    for line in text.splitlines():
+        def plain(match: "re.Match[str]") -> str:
+            found.extend(wifi_strings(match[0]))
+            if match[0][1:-1] in WIFI_FIELDS and re.match(r"\s*:", match.string[match.end():]):
+                return match[0][1:-1]
+            return '""'
+        unquoted = re.search(r"\b(?:password|identity)\s*:\s+([^\s\"'].*)", line)
+        if unquoted:  # it can have quotes in the middle
+            found.append(re.sub(r"\s+#.*", "", unquoted[1]).strip())
+        line = re.sub(r""""(?:[^"\\]|\\.)*"|(?<!\w)'(?:[^']|'')*'""", plain, line)
+        for match in re.finditer(r"\b(?:password|identity)\s*:\s+(?=(\S.*))", line):
+            value = re.sub(r"\s+#.*", "", match[1]).strip()
+            if not value.startswith('""'):
+                found += [value.strip("\"'"), re.split(r"\s*[,}]", value)[0]]  # the second in {password: x, ...}
+        line = re.sub(r"(^|\s)#.*", "", line)
+        keys = re.findall(r"""(?:^|[{,])\s*([^\s"'{}\[\],].*?)\s*:(?=\s|$)""", line)
+        found += [key for key in keys if key not in WIFI_FIELDS]
+    return [s for s in found if not re.search(r"[\ud800-\udfff]", s)]
+
+
 def masker() -> Callable[[str], str]:
     """The rules of `t3os-doctor --share`, plus what else is private on this PC."""
     if not DOCTOR.exists():
@@ -434,8 +477,14 @@ def masker() -> Callable[[str], str]:
     sys.dont_write_bytecode = True
     loader.exec_module(doctor)
     user = pwd.getpwuid(os.getuid())
-    wifi = subprocess.run(["sudo", "-n", "cat", str(WIFI)], capture_output=True, text=True).stdout
-    private = [user.pw_gecos.split(",")[0], *map(json.loads, re.findall(r'"(?:[^"\\]|\\.)+"', wifi))]
+    try:
+        wifi = subprocess.run(["sudo", "-n", "cat", str(WIFI)], capture_output=True, text=True,
+                              errors="replace", timeout=5)
+        if wifi.returncode and WIFI.exists():
+            raise Stop("Cannot read Wi-Fi settings to mask them. No report was saved.")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Stop("Cannot check Wi-Fi settings. No report was saved.") from error
+    private = [user.pw_gecos.split(",")[0], *wifi_secrets(wifi.stdout)]
     private += [tidy(text) for text in private]  # as in the report, where a special space is a normal one
     return doctor.masker("box", {socket.gethostname(), socket.gethostname().split(".")[0]}, user.pw_name, private)
 

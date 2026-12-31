@@ -403,8 +403,37 @@ class FeedbackTests(CommandTests):
             self.assertNotIn(private, both)
         self.assertIn("/etc/t3os/wifi.yaml", both)
 
+    def test_wifi_settings_that_a_person_wrote_are_masked(self):
+        for wifi, private in (
+                ('  "Attic Net":\n    password: "my\\pass word"\n', ("Attic Net", "my\\pass word", "mypass word")),
+                ('  "\\x41ttic\\ Net":\n    password: "\\a\\U0001F600pass"\n', ("Attic Net", "a\U0001f600pass")),
+                ("  'Bob''s Net':\n    password: 'horse #1' # new\n", ("Bob's Net", "horse #1")),
+                ("  # Don't use 'Old Net'\n  Attic Net:\n    password: correct, horse#2 # new\n", ("Old Net", "Attic Net", "correct, horse#2")),
+                ("  Attic Net: {password: horse, hidden: true}\n", ("Attic Net", "horse")),
+                ("  access-points: {Attic Net: {auth: {identity: bobby, password: 'horse'}}}\n", ("Attic Net", "bobby", "horse")),
+                ('  Attic Net:\n    password: "horse\n', ("Attic Net", "horse")),
+                ("  Attic Net:\n    #password: horse\n", ("Attic Net", "horse")),
+                ('  Attic Net:\n    password: my"horse"1 # new\n', ("Attic Net", 'my"horse"1')),
+                ('  "hidden":\n    password: "password"\n', ("hidden", "password")),
+                ('  "Attic Net":\n    password: "\\ud800"\n', ("Attic Net",)),
+                ("  Attic Net:\n    password: password\n", ("Attic Net", "password"))):
+            with self.subTest(wifi=wifi):
+                (self.tmp / "wifi.yaml").write_text("access-points:\n" + wifi)
+                clean = t3os.masker()
+                self.assertEqual(clean(" | ".join(private)), " | ".join(["[redacted]"] * len(private)))
+                kept = "access-points mode: netplan could not read the file"
+                self.assertEqual(clean(kept), kept)
+        (self.tmp / "wifi.yaml").write_bytes(b'"Caf\xe9":\n  password: horse\n')
+        self.assertEqual(t3os.masker()("horse"), "[redacted]")
+
+    def test_a_report_cannot_ignore_an_unreadable_wifi_file(self):
+        for error in (subprocess.CompletedProcess([], 1, ""), subprocess.TimeoutExpired("cat", 5)):
+            with self.subTest(error=error), mock.patch.object(t3os.subprocess, "run", side_effect=[error]), \
+                    self.assertRaisesRegex(t3os.Stop, "No report was saved"):
+                t3os.masker()
+
     def test_a_wifi_name_with_a_special_space_is_masked(self):
-        wifi = mock.Mock(stdout='"Sam’s\u00a0iPhone": {password: "x"}')
+        wifi = mock.Mock(returncode=0, stdout='"Sam’s\u00a0iPhone": {password: "x"}')
         with mock.patch.object(t3os.subprocess, "run", return_value=wifi):
             clean = t3os.masker()
         for text in ("Sam’s\u00a0iPhone", t3os.tidy("Sam’s\u00a0iPhone"), r"Sam\xe2\x80\x99s\xc2\xa0iPhone"):
