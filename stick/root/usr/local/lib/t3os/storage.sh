@@ -48,6 +48,35 @@ make_data_volumes() {
   lvcreate -y -n home -l 100%FREE "$vg"
 }
 
+storage_entry() {
+  local source=$1 target=$2 type=$3 opts=$4 present
+  present=$(awk -v source="$source" -v target="$target" -v type="$type" '
+    !NF || $1 ~ /^#/ { next }
+    NF < 4 || $4 ~ /^#/ { exit 1 }
+    (type == "swap" ? $1 == source : $2 == target) {
+      if (seen++ || $1 != source || $2 != target || $3 != type) exit 1
+      if (type == "none" && $4 !~ /(^|,)bind(,|$)/) exit 1
+      print "yes"
+    }' /etc/fstab) || {
+    echo "t3os: check /etc/fstab before mounting $source at $target" >&2
+    return 1
+  }
+  [[ -n $present ]] || printf '\n%s %s %s %s 0 0\n' "$source" "$target" "$type" "$opts" >>/etc/fstab
+}
+
+check_mount() {
+  local source=$1 target=$2 actual
+  if [[ -d $source ]]; then
+    actual=$target # A bind mount exposes the same directory.
+  else
+    actual=$(findmnt -nro SOURCE --mountpoint "$target") || actual=
+  fi
+  if ! mountpoint -q "$target" || [[ ! $source -ef $actual ]]; then
+    echo "t3os: expected $source at $target" >&2
+    return 1
+  fi
+}
+
 # nofail keeps SSH available for repairs. Order the mounts before the
 # lingering user manager, which starts T3 Code without waiting for a login.
 mount_storage() {
@@ -55,9 +84,10 @@ mount_storage() {
   # An unmounted directory belongs to root. A missing mount must not
   # silently start a second database.
   [[ -d $target ]] || mkdir -m 700 "$target"
-  grep -Fq " $target " /etc/fstab ||
-    echo "$source $target $type $opts,nofail,x-systemd.before=user@$uid.service 0 0" >>/etc/fstab
-  mountpoint -q "$target" || mount "$target"
+  if mountpoint -q "$target"; then check_mount "$source" "$target" || return 1; fi
+  storage_entry "$source" "$target" "$type" "$opts,nofail,x-systemd.before=user@$uid.service" || return 1
+  mountpoint -q "$target" || mount "$target" || return 1
+  check_mount "$source" "$target"
 }
 
 storage() {
@@ -66,7 +96,7 @@ storage() {
   uid=$(id -u "$user")
   make_swap
   make_data_volumes
-  grep -q "^$swap " /etc/fstab || echo "$swap none swap sw 0 0" >>/etc/fstab
+  storage_entry "$swap" none swap sw
 
   # /home is one XFS volume with no mounts between repos, worktrees and package
   # caches, because hard links do not work across mounts. The copy that stays
