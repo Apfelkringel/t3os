@@ -46,7 +46,7 @@ USB_SSD = "sdd disk 2000000000000 0 usb"
 
 class DiskGuardTests(unittest.TestCase):
     def install(self, *disks, flag="t3os.auto", full="", layout="partitions", boot="8:1", stick=STICK_DISK,
-                room="", probe=0):
+                room="", probe=0, ports=()):
         """The disk that early.sh gives to the installer, or its message when it stops."""
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp, "autoinstall.yaml")
@@ -70,6 +70,23 @@ class DiskGuardTests(unittest.TestCase):
             for number, device in (("8:0", sda), ("8:1", sda / "sda1"), ("252:0", ventoy)):
                 Path(tmp, "dev/block", number).symlink_to(device)
             Path(tmp, "sda").symlink_to(sda)
+            for disk, port, subsystem in ports:  # an NVMe disk behind a PCI port
+                pci = Path(tmp, "devices/pci0000:00", disk)
+                (pci / "device/nvme").mkdir(parents=True)
+                if port:
+                    (pci / "removable").write_text(f"{port}\n")
+                link = Path(tmp, disk, "device")
+                link.parent.mkdir()
+                if subsystem:  # /sys/block/nvme1n1/device is a virtual folder with links to the controllers
+                    link.mkdir()
+                    (link / "nvme1").symlink_to(pci / "device/nvme")
+                else:
+                    link.symlink_to(pci / "device/nvme")
+            for row in disks:
+                name = row.split()[0]
+                link = Path(tmp, name, "device")
+                if not link.exists():
+                    link.mkdir(parents=True)
             result = subprocess.run(
                 ["sh", "-c", PROBES + GUARD], input=f"autoinstall {flag} ---\n", text=True, capture_output=True,
                 env={"disks": "\n".join((stick, *disks)), "full": full, "layout": layout, "boot": boot,
@@ -141,6 +158,19 @@ class DiskGuardTests(unittest.TestCase):
         for flag in ("t3os.auto", "t3os.erase"):
             self.assertIn("NO-DISK: ", self.install(USB_SSD, card, *tiny, flag=flag))
             self.assertIn("/dev/sdg (1T Disk) is too small.", self.install(USB_SSD, small, flag=flag))
+
+    def test_a_drive_behind_a_thunderbolt_port_is_not_an_internal_disk(self):
+        drive = "nvme1n1 disk 4000000000000 0 nvme"
+        for subsystem in (False, True):
+            ports = [("nvme1n1", "removable", subsystem), ("nvme0n1", "fixed", False)]
+            for flag in ("t3os.auto", "t3os.erase"):
+                with self.subTest(subsystem=subsystem, flag=flag):
+                    self.assertEqual(self.install(NVME, drive, full="nvme1n1", flag=flag, ports=ports), "nvme0n1")
+                    # With the internal disk hidden by the firmware, the backup drive is the only one.
+                    self.assertIn("NO-DISK: ", self.install(drive, full="nvme1n1", flag=flag, ports=ports[:1]))
+                    self.assertIn("NO-DISK: ", self.install(drive, flag=flag, ports=ports[:1]))
+            for port in ("fixed", "unknown", ""):
+                self.assertEqual(self.install(NVME, drive, ports=[("nvme1n1", port, subsystem)]), "nvme1n1")
 
     def test_data_on_a_usb_drive_does_not_stop_the_install(self):
         self.assertEqual(self.install(NVME, USB_SSD, full="sdd"), "nvme0n1")
