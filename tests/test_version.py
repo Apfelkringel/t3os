@@ -118,6 +118,14 @@ class StampTests(unittest.TestCase):
         self.assertTrue(iso.endswith("-modified.iso"), iso)
         self.assertIn("stick/root/etc/new", out)
 
+    def test_a_corrupt_cached_package_gets_replaced_on_the_next_build(self):
+        package = self.clone / "stick/.cache/debs/image.deb"
+        package.parent.mkdir(parents=True)
+        package.write_bytes(b"partial")
+        self.build(self.clone)
+        self.assertEqual(package.read_bytes(), DEB)
+        self.assertEqual((self.clone / "stick/.cache/stage/t3os/debs/image.deb").read_bytes(), DEB)
+
     def test_a_release_has_the_same_commit_without_git(self):
         tree = self.unpack()
         self.assertFalse(self.build(tree)[0]["modified"])

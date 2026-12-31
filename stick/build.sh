@@ -415,11 +415,16 @@ packages() {
 field() { awk -v RS= -v p="$1" '$0 ~ "(^|\n)Package: " p "\n"' "$index" | sed -n "s/^$2: //p" | head -n 1; }
 # Downloads a package from the current index into the stick's debs/, checked against the index.
 fetch() {
-  local path file
+  local path file hash
   path=$(field "$1" Filename)
+  hash=$(field "$1" SHA512)
+  [[ -n $path && $hash =~ ^[0-9a-f]{128}$ ]] || fail "no file or checksum for $1"
   file=$cache/debs/$(basename "$path")
-  [[ -s $file ]] || { curl -fsS -o "$file.part" "$archive/$path" && mv "$file.part" "$file"; }
-  echo "$(field "$1" SHA512)  $file" | check_sha 512
+  if [[ ! -s $file ]] || ! echo "$hash  $file" | check_sha 512 2>/dev/null; then
+    curl -fsS -o "$file.part" "$archive/$path"
+    echo "$hash  $file.part" | check_sha 512 || { rm -f "$file.part"; fail "wrong checksum for $1"; }
+    mv "$file.part" "$file"
+  fi
   cp "$file" "$stage/t3os/debs/"
 }
 if [[ -z $layer ]]; then
