@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -462,6 +463,51 @@ class FeedbackTests(CommandTests):
 
 
 class UpdateTests(CommandTests):
+    def test_incomplete_reports_do_not_close_an_update(self):
+        self.publish(NEW)
+        self.assertEqual(self.run_command("update", "start")[0], 0)
+        before = self.history.read_bytes()
+        for field in t3os.DONE_FIELDS:
+            for item in (None, " ", 7, True, {"item": 3, "why": True}, {"item": "a", "why": "\n"}):
+                report = json.dumps({"applied": [], field: [item]})
+                code, out = self.run_command("update", "done", stdin=report)
+                self.assertEqual(code, 1, (report, out))
+        self.assertEqual(self.run_command("update", "stopped", "   ")[0], 1)
+        self.assertEqual(self.history.read_bytes(), before)
+
+    def test_failure_after_writing_the_record_never_invites_a_second_update(self):
+        run = subprocess.run
+        self.publish(NEW)
+        self.assertEqual(self.run_command("update", "start")[0], 0)
+        before = self.history.read_bytes()
+        t3os.RELEASE_TEXT.touch()
+
+        def display(argv, **kwargs):
+            if argv[0] == "sudo" and argv[2] == "tee":
+                return run(argv, **kwargs)
+            if argv == [str(t3os.RELEASE_TEXT)]:
+                if missing:
+                    raise PermissionError("cannot run the formatter")
+                return subprocess.CompletedProcess(argv, 0, "Alpha Release 0.0.2 (bbbbbbb)", "")
+            self.assertEqual(argv[:3], ["sudo", "-n", "sh"])
+            return subprocess.CompletedProcess(argv, 1, "", "cannot reload")
+
+        for missing in (True, False):
+            self.history.write_bytes(before)
+            with self.subTest(missing=missing), mock.patch.object(subprocess, "run", side_effect=display):
+                code, out = self.run_command("update", "done", stdin='{"applied": []}')
+                self.assertEqual(code, 0, out)
+                self.assertIn("Recorded: updated", out)
+                self.assertIn("login screen", out)
+                self.assertEqual(self.lines()[-1]["version"], NEW.version)
+
+    def test_notice_option_cannot_swallow_a_write(self):
+        self.publish(NEW)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as usage:
+            self.run_command("update", "start", NEW.commit, "--notice")
+        self.assertEqual(usage.exception.code, 2)
+        self.assertEqual(self.lines(), [INSTALL])
+
     def test_only_complete_records_can_change_the_installed_version(self):
         release = load("version_text", BOX / "usr/local/lib/t3os/release")
         tail = [None, [], {}, {"version": "0.0.2"}, {**INSTALL, "commit": 9}, {**INSTALL, "version": []},

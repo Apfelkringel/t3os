@@ -318,12 +318,21 @@ def compare(now: dict, newest: Optional[Release]) -> str:
     return f"Newest release: {newest}. See what changed: t3os update"
 
 
+def release_title() -> str:
+    if not RELEASE_TEXT.exists():
+        return ""
+    result = subprocess.run([str(RELEASE_TEXT)], capture_output=True, text=True)
+    result.check_returncode()
+    return result.stdout.strip()
+
+
 def info(_: argparse.Namespace) -> None:
     entries, broken = history()
     if entries:
         first, now = entries[0], entries[-1]
-        text = subprocess.run([str(RELEASE_TEXT)], capture_output=True, text=True).stdout.strip() \
-            if RELEASE_TEXT.exists() else ""
+        text = ""
+        with contextlib.suppress(OSError, UnicodeError, subprocess.SubprocessError):
+            text = release_title()
         print(f"t3os: {text or label(now)}")
         updates = [e for e in entries if e.get("kind") == "updated"]
         since = f"{len(updates)} updates, the last on {str(updates[-1].get('time'))[:10]}" if updates else "no updates"
@@ -651,10 +660,14 @@ def append(entry: dict) -> None:
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if done.returncode:
         raise Stop(f"Could not write {HISTORY}: {done.stderr.decode(errors='replace').strip()}")
-    title = subprocess.run([str(RELEASE_TEXT)], capture_output=True, text=True).stdout.strip() if RELEASE_TEXT.exists() else ""
-    if title:  # the console login screen shows it
-        subprocess.run(["sudo", "-n", "sh", "-c", 'sed -i "s|^t3os .*|t3os $1|" /etc/issue.d/t3os.issue && agetty --reload', "sh", title],
-                       capture_output=True)
+    try:
+        title = release_title()
+        if title:
+            refresh = 'sed -i "s|^t3os .*|t3os $1|" /etc/issue.d/t3os.issue && agetty --reload'
+            result = subprocess.run(["sudo", "-n", "sh", "-c", refresh, "sh", title], capture_output=True)
+            result.check_returncode()
+    except (OSError, UnicodeError, subprocess.SubprocessError) as error:
+        print(f"The update record is saved. The login screen could not be refreshed: {error}", file=sys.stderr)
 
 
 def agent() -> str:
@@ -699,7 +712,7 @@ def update(args: argparse.Namespace) -> None:
     elif not start:
         raise Stop("No update is open. Run t3os update and follow the instructions.")
     elif args.action == "stopped":
-        if not args.text:
+        if not args.text or not args.text.strip():
             raise Stop('Say what is done, what is left, and why: t3os update stopped "<text>"')
         line.update(kind="update-stopped", target=start["target"], why=args.text)
     else:
@@ -726,8 +739,15 @@ def done_line(now: dict, start: dict) -> dict:
     if wrong:
         raise Stop(f"These are not lists that the record has: {', '.join(wrong)}. Use {', '.join(DONE_FIELDS)}. "
                    "Nothing was recorded.")
-    if any(not (isinstance(item, dict) and item.get("item") and item.get("why")) for item in said.get("skipped", [])):
-        raise Stop('Each "skipped" needs "item" and "why". Nothing was recorded.')
+    def filled(value) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    for key, items in said.items():
+        if key == "skipped":
+            if not all(isinstance(item, dict) and filled(item.get("item")) and filled(item.get("why")) for item in items):
+                raise Stop('Each "skipped" needs text for "item" and "why". Nothing was recorded.')
+        elif not all(map(filled, items)):
+            raise Stop(f'Each entry in "{key}" needs text. Nothing was recorded.')
     return {"kind": "updated", **{key: start["target"].get(key) for key in ("version", "stage", "commit")},
             "modified": bool(said.get("kept")), "from": {"version": now.get("version"), "commit": now.get("commit")}, **said}
 
@@ -868,6 +888,8 @@ def parse(argv: List[str]) -> argparse.Namespace:
     sub.set_defaults(run=update)
     verbs.add_parser("doctor", help="check this PC. Changes nothing")
     args = parser.parse_args(argv)
+    if getattr(args, "notice", False) and (args.action != "show" or args.text is not None):
+        parser.error("--notice cannot be combined with an update action")
     if not args.verb:
         parser.print_help()
         parser.exit(0)
