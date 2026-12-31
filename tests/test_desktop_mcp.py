@@ -27,7 +27,7 @@ def load_server():
 
 def talk(*messages: dict) -> dict:
     """Sends messages to a fresh server and returns its replies by id."""
-    lines = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
+    lines = "".join(json.dumps({"jsonrpc": "2.0", **m} if isinstance(m, dict) else m) + "\n" for m in messages)
     out = subprocess.run([sys.executable, str(SERVER)], input=lines, capture_output=True, text=True,
                          timeout=10).stdout
     return {r["id"]: r for r in map(json.loads, out.splitlines())}
@@ -46,6 +46,22 @@ class DesktopMcpTests(unittest.TestCase):
         self.assertEqual(click["required"], ["x", "y"])
         self.assertEqual(click["properties"]["count"], {"type": "integer"})
         self.assertEqual(tools["wait"]["inputSchema"]["properties"]["seconds"], {"type": "number"})
+
+    def test_json_that_is_no_request_does_not_end_the_server(self):
+        for bad in ([{"id": 1, "method": "ping"}], 7, "ping", None, {"id": [], "method": "tools/call"},
+                    {"id": None, "method": "initialize", "params": [1]}):
+            with self.subTest(bad=bad):
+                replies = talk(bad, {"id": 2, "method": "ping"})
+                self.assertEqual((replies[None]["error"]["code"], replies[2]["result"]), (-32600, {}))
+        replies = talk({"method": "notifications/cancelled", "params": {"requestId": []}},
+                       {"id": 2, "method": "tools/call", "params": {"_meta": [1], "name": "wait"}})
+        self.assertTrue(replies[2]["result"]["isError"])
+
+    def test_the_server_names_only_protocol_versions_that_it_supports(self):
+        asked = {"2024-11-05": "2024-11-05", "2025-03-26": "2024-11-05",  # 2025-03-26 has batches
+                 "2025-06-18": "2025-06-18", "2025-11-25": "2025-11-25", "2099-01-01": "2025-11-25", "1.0": "2025-11-25"}
+        replies = talk(*({"id": v, "method": "initialize", "params": {"protocolVersion": v}} for v in asked))
+        self.assertEqual({v: r["result"]["protocolVersion"] for v, r in replies.items()}, asked)
 
     def test_tool_errors_are_results_and_unknown_methods_are_errors(self):
         replies = talk({"id": 1, "method": "tools/call", "params": {"name": "nope", "arguments": {}}},

@@ -572,6 +572,7 @@ def wait(seconds: float = 1.0) -> str:
 # ------------------------------------------------------------------ MCP over stdio
 
 out_lock = threading.Lock()
+MCP_VERSIONS = ("2024-11-05", "2025-06-18", "2025-11-25")
 
 
 def send(msg: dict) -> None:
@@ -591,10 +592,10 @@ def call(rid, params: dict) -> None:
     """Runs one tool call and sends its result. Tool errors go back to the
     agent as an error result, not a protocol error."""
     calling.id = rid
-    key = (params.get("_meta") or {}).get("threadId")
-    if key and not session["key"]:
-        session["key"] = re.sub(r"[^A-Za-z0-9-]", "", str(key))[:64]
     try:
+        key = (params.get("_meta") or {}).get("threadId")
+        if key and not session["key"]:
+            session["key"] = re.sub(r"[^A-Za-z0-9-]", "", str(key))[:64]
         fn = TOOLS[params["name"]][0]
         result = {"content": content(fn(**(params.get("arguments") or {})))}
     except Exception as e:
@@ -611,18 +612,27 @@ def serve() -> None:
     for line in sys.stdin:
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        rid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+        rid = msg.get("id") if isinstance(msg, dict) else None
+        if rid is not None and type(rid) not in (str, int):
+            send({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request id"}})
+            continue
+        if not isinstance(msg, dict) or not isinstance(msg.get("params", {}), dict):
+            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "not a request"}})
+            continue
+        method, params = msg.get("method"), msg.get("params", {})
         if method == "notifications/cancelled":
-            cancelled.add(params.get("requestId"))
+            if type(params.get("requestId")) in (str, int):
+                cancelled.add(params["requestId"])
         if rid is None or method is None:
             continue  # a notification, or a reply to us
         if method == "tools/call":
             threading.Thread(target=call, args=(rid, params), daemon=True).start()
             continue
         if method == "initialize":
-            result = {"protocolVersion": params.get("protocolVersion", "2025-06-18"),
+            asked = str(params.get("protocolVersion", "2025-06-18"))
+            result = {"protocolVersion": max((v for v in MCP_VERSIONS if v <= asked), default=MCP_VERSIONS[-1]),
                       "capabilities": {"tools": {}}, "serverInfo": {"name": "desktop", "version": "1"},
                       "instructions": SHARED.format(d=SHARED_DISPLAY) if SHARED_DISPLAY else SCREENS}
         elif method == "tools/list":
