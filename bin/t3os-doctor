@@ -776,20 +776,20 @@ def screen_browser(box: Box) -> Result:
             revision = build.name.rsplit("-", 1)[1]
             exes = [e for p in patterns for e in build.glob(p) if os.access(e, os.X_OK)]
             if revision.isdigit() and exes:
-                found.append((not full, int(revision), str(exes[0]), full))
+                found.append((int(revision), not full, str(exes[0])))
     system = box.which("chromium", "chromium-browser", "google-chrome-stable", "google-chrome")
     if not found and not system:
         return FAIL, "no Chromium: agents download one at run time, which fails on some networks"
-    _, revision, exe, full = max(found) if found else (0, 0, system, True)
+    revision, headless, exe = max(found) if found else (0, False, system)
     what = f"Chromium {revision}" if revision else Path(exe).name
     with tempfile.TemporaryDirectory(prefix="t3os-doctor-") as profile:
-        cmd = [exe] + (["--headless=new"] if full else []) + [
+        cmd = [exe] + ([] if headless else ["--headless=new"]) + [
             "--no-first-run", "--disable-background-networking", "--use-mock-keychain",
             "--password-store=basic", "--remote-debugging-pipe", f"--user-data-dir={profile}"]
         error = browser_click(cmd, box.env)
     if error:
         return FAIL, f"{what} (DISPLAY={box.env.get('DISPLAY', 'unset')}): {error}"
-    revisions = len({r for _, r, _, _ in found})
+    revisions = len({r for r, _, _ in found})
     return OK, what + " headless click passed" + (f" ({revisions} revisions installed)" if revisions > 1 else "")
 
 
@@ -855,8 +855,10 @@ def screen_control(box: Box) -> Result:
         approvals = Path.home() / ("Library/Group Containers/2DC432GLL2.com.openai.sky.CUAService/"
                                    "Library/Application Support/Software/ComputerUseAppApprovals.json")
         try:
-            apps = json.loads(read(approvals)).get("approvedBundleIdentifiers", [])
+            apps = table(json.loads(read(approvals))).get("approvedBundleIdentifiers")
         except ValueError:
+            apps = None
+        if not isinstance(apps, list) or not any(isinstance(app, str) and app.strip() for app in apps):
             return WARN, "no Computer Use approvals, and they can only be granted at the screen"
         return OK, f"Computer Use approved for {len(apps)} apps"
     if MANIFEST.exists():
@@ -1137,9 +1139,13 @@ def jobs_t3_connect_log(box: Box) -> Result:
 def jobs_user_services(box: Box) -> Result:
     if not Path("/var/lib/systemd/linger", box.user.pw_name).exists():
         return FAIL, "no linger: user services stop when the last session ends"
-    state = run(["systemctl", "--user", "is-system-running"], env=box.env)[1].strip()
-    return (OK, f"linger, user manager {state}") if state in ("running", "degraded") \
-        else (FAIL, f"user manager is {state or 'unreachable'}")
+    rc, out, _ = run(["systemctl", "--user", "is-system-running"], env=box.env)
+    state = out.strip()
+    if rc == 0 and state == "running":
+        return OK, "linger, user manager running"
+    if state == "degraded":
+        return WARN, "user manager degraded: check systemctl --user --failed"
+    return FAIL, f"user manager is {state or 'unreachable'}"
 
 
 @check("jobs", "runner")

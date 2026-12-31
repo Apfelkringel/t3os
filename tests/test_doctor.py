@@ -420,6 +420,34 @@ class ShellTests(unittest.TestCase):
 
 
 class ScreenControlTests(unittest.TestCase):
+    def test_mac_needs_at_least_one_approved_app(self):
+        for data, expected in (([], doctor.WARN), (None, doctor.WARN), ([""], doctor.WARN), (["app.id"], doctor.OK)):
+            with mock.patch.object(doctor, "read", return_value=json.dumps({"approvedBundleIdentifiers": data})):
+                self.assertEqual(doctor.screen_control(mock.Mock(linux=False))[0], expected)
+
+    def test_older_headless_shell_does_not_hide_the_newer_browser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            box = mock.Mock(home=Path(tmp), env={}, linux=True)
+            box.which.return_value = None
+            cache = box.home / ".cache/ms-playwright"
+            for name in ("chromium_headless_shell-100/chrome-headless-shell-linux64/chrome-headless-shell",
+                         "chromium-101/chrome-linux64/chrome"):
+                exe = cache / name
+                exe.parent.mkdir(parents=True)
+                exe.touch(mode=0o755)
+            with mock.patch.object(doctor, "browser_click", side_effect=lambda cmd, env: "failed" if cmd[0] == str(exe) else ""):
+                status, detail = doctor.screen_browser(box)
+                self.assertEqual(status, doctor.FAIL)
+                self.assertIn("101", detail)
+
+    def test_a_degraded_user_manager_is_visible_in_the_summary(self):
+        box = mock.Mock(user=mock.Mock(pw_name="sam"), env={})
+        with mock.patch.object(Path, "exists", return_value=True), \
+                mock.patch.object(doctor, "run", return_value=(1, "degraded\n", "")):
+            status, detail = doctor.jobs_user_services(box)
+        self.assertEqual(status, doctor.WARN)
+        self.assertIn("degraded", detail)
+
     def test_t3os_needs_the_commands_the_desktop_server_runs(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "MANIFEST", Path(tmp, "AGENTS.md")):
             box = object.__new__(doctor.Box)
