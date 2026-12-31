@@ -101,3 +101,39 @@ awk() { cat; }
                 ok = not message and rc == check == "0"
                 self.assertEqual(result.returncode == 0, ok, result.stderr)
                 self.assertEqual("finished" in result.stdout, ok)
+
+    def test_prepare_user_sets_the_path_once_and_bounds_the_wait(self):
+        body = r"""
+id() { echo 1000; }
+runuser() { shift 3; "$@"; }
+loginctl() { :; }
+systemctl() { [[ $service == failed ]]; }
+sleep() { echo wait; ((++tries < 90)) || exit 91; }
+tries=0
+""" + section("prepare_user() {", "# Each of these").replace(
+            "/home/$user/", "").replace("/run/user/", "./") + "prepare_user\nprepare_user"
+        rc = self.root / ".bashrc"
+        for service in ("failed", "stuck", "ready"):
+            rc.write_text("")
+            if service == "ready":
+                (self.root / "1000").mkdir()
+            result = self.boot(body, tool_path="export PATH=tools", service=service)
+            self.assertEqual(result.returncode, 0 if service == "ready" else 1, result.stderr)
+            self.assertEqual(rc.read_text(), "export PATH=tools\n")
+            if service != "ready":
+                self.assertIn("user@1000.service", result.stderr)
+                self.assertEqual(result.stdout.count("wait"), 0 if service == "failed" else 60)
+
+    def test_t3_never_starts_with_an_empty_settings_file(self):
+        self.tool("curl", "echo true")
+        settings = self.root / ".t3/userdata/settings.json"
+        first = self.installer("t3code")
+        self.assertIn("started", first.stdout, first.stderr)
+        self.assertIn('"keepAwakeWhileAgentsWork":false', settings.read_text())
+        settings.write_text("")
+        empty = self.installer("t3code")
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertNotIn("started", empty.stdout)
+        settings.write_text('{"custom":true}')
+        self.assertIn("started", self.installer("t3code").stdout)
+        self.assertEqual(settings.read_text(), '{"custom":true}')

@@ -146,11 +146,21 @@ packages() {
 # A PATH and a user manager for the login user. The steps after this need both.
 prepare_user() {
   # Ubuntu's .bashrc returns early for non-interactive shells.
-  local rc=/home/$user/.bashrc
-  runuser -u "$user" -- grep -Fxq "$tool_path" "$rc" ||
+  local rc=/home/$user/.bashrc uid i
+  if [[ ! -s $rc ]]; then
+    runuser -u "$user" -- sh -c 'echo "$1" >>"$2"' sh "$tool_path" "$rc"
+  elif ! runuser -u "$user" -- grep -Fxq "$tool_path" "$rc"; then
     runuser -u "$user" -- sed -i "1i $tool_path" "$rc"
+  fi
+  uid=$(id -u "$user")
   loginctl enable-linger "$user"
-  until [[ -d /run/user/$(id -u "$user") ]]; do sleep 1; done
+  for ((i=0; i<60; i++)); do
+    [[ ! -d /run/user/$uid ]] || return 0
+    if systemctl is-failed --quiet "user@$uid.service"; then break; fi
+    sleep 1
+  done
+  echo "t3os: user@$uid.service did not create /run/user/$uid" >&2
+  return 1
 }
 
 # Each of these is its own step, so a retry does not download the others again.
@@ -165,9 +175,12 @@ t3code() {
   as_user "run_installer https://t3.codes/install.sh env T3CODE_CHANNEL=$T3CODE_CHANNEL sh"
   # Sleep is already masked on stick installs. A headless session cannot
   # acquire logind's inhibitor. Preserve settings on a retry.
-  as_user 'mkdir -p ~/.t3/userdata && if [ ! -e ~/.t3/userdata/settings.json ]; then
-    (umask 077 && echo "{\"keepAwakeWhileAgentsWork\":false}" >~/.t3/userdata/settings.json)
-  fi'
+  as_user 'settings=~/.t3/userdata/settings.json
+    mkdir -p ~/.t3/userdata || exit 1
+    if [[ ! -e $settings ]]; then
+      (umask 077 && echo "{\"keepAwakeWhileAgentsWork\":false}" >"$settings") || exit 1
+    fi
+    [[ -f $settings && -s $settings && -r $settings ]] || { echo "Check $settings" >&2; exit 1; }'
   # `t3 service install` alone listens only on the box itself, so no other device
   # could connect directly. With --lan, private networks and the tailnet reach it, and
   # each device needs a pairing code.
