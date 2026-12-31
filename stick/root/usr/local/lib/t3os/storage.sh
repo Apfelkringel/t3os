@@ -21,7 +21,7 @@ vg_gib() {
 root_gib() { df -B1 --output=size / | awk 'END {print int($1 / 1073741824)}'; }
 
 make_swap() {
-  local ram disk size
+  local ram disk size root bytes type=
   ram=$(awk '/^MemTotal/ { print int($2 / 1048576 + 0.99) }' /proc/meminfo)
   disk=$(vg_gib vg_size)
   size=$((ram > 32 ? ram : 32))
@@ -29,18 +29,30 @@ make_swap() {
   ((size <= disk / 8)) || size=$((disk / 8))
   # The installer gives half of a small disk to /, and up to 100 GiB of a larger one. t3os uses
   # less than 20. So swap goes there as a file if that leaves 40 GiB, and /home gets its space.
-  if ((size < 32 && $(root_gib) - size >= 40)) && ! has_volume swap; then
-    swap=/swap.img in_root=$size
-    [[ $(blkid -p -s TYPE -o value $swap) == swap ]] || {
+  root=$(root_gib)
+  if ((size < 32 && root - size >= 40)) && ! has_volume swap; then
+    swap=/swap.img
+    if [[ -e $swap ]]; then
+      type=$(wipefs --no-act --noheadings --output TYPE "$swap")
+    fi
+    if [[ $type == swap ]]; then
+      bytes=$(stat -c %s "$swap")
+      [[ $bytes =~ ^[1-9][0-9]*$ ]] || return 1
+      in_root=$(((bytes + 1073741823) / 1073741824))
+    else
+      [[ -z $type ]] || return 1
+      in_root=$size
       fallocate -l "${size}g" $swap
       chmod 600 $swap
       mkswap -L swap $swap
-    }
+    fi
     return
   fi
   swap=/dev/$vg/swap
   has_volume swap || lvcreate -y -n swap -L "${size}g" "$vg"
-  [[ $(blkid -s TYPE -o value "$swap") == swap ]] || mkswap -L swap "$swap"
+  type=$(wipefs --no-act --noheadings --output TYPE "$swap")
+  [[ -z $type || $type == swap ]] || return 1
+  [[ $type == swap ]] || mkswap -L swap "$swap"
 }
 
 # On a retry the LV can already exist, even if the next mkfs or mount failed.

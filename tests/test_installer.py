@@ -359,7 +359,7 @@ root_gib() { echo "$((group_gib < 200 ? group_gib / 2 : 100))"; }
 awk() { echo "$ram_gib"; }
 volumes=
 lvcreate() { echo "$@"; }
-blkid() { [[ $* == *swap.img ]] || echo swap; }
+wipefs() { if [[ $* != *swap.img ]]; then echo swap; fi; }
 fallocate() { echo "$@"; }
 chmod() { :; }
 mkswap() { :; }

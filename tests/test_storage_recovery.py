@@ -22,7 +22,7 @@ class StorageRecoveryTests(unittest.TestCase):
 
     def run_storage(self, body, **env):
         script = STORAGE.replace("/etc/fstab", "fstab")
-        script = script.replace("/home/.", "./home/.")
+        script = script.replace("/home/.", "./home/.").replace("/swap.img", "swap.img")
         # No real disk, service or mount commands in PATH.
         mocks = """
 set -euo pipefail
@@ -176,3 +176,25 @@ make_xfs home /home
         self.assertTrue(stamp.exists())
         self.assertIn("-n /dev/installed/home", resumed.stdout)
         self.assertNotIn("-L home", resumed.stdout)
+
+    def test_existing_swap_counts_its_actual_size(self):
+        body = r"""
+vg=installed volumes=home
+awk() { echo 16; }
+vg_gib() { echo 128; }
+root_gib() { echo 64; }
+wipefs() { echo "$kind"; return "$probe"; }
+stat() { echo "$file_size"; }
+mkswap() { echo formatting; }
+make_swap
+echo "$in_root"
+"""
+        (self.root / "swap.img").touch()
+        for size in (2, 8, 24):
+            result = self.run_storage(body, file_size=str(size * 2**30), kind="swap", probe="0")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(size))
+        for kind, probe, size in (("xfs", "0", "100"), ("", "1", "100"), ("swap", "0", "")):
+            result = self.run_storage(body, file_size=size, kind=kind, probe=probe)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("formatting", result.stdout)
