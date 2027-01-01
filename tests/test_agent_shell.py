@@ -113,7 +113,8 @@ class AgentShellTests(unittest.TestCase):
 
             claude = dict(CLAUDE_CODE_SESSION_ID="session", CLAUDE_ENV_FILE=str(user_env), SESSION=str(session))
             codex = dict(CODEX_THREAD_ID="session", BASH_ENV=str(hook))
-            for env in (claude, codex):
+            antigravity = dict(ANTIGRAVITY_CONVERSATION_ID="session", BASH_ENV=str(hook))
+            for env in (claude, codex, antigravity):
                 self.assertEqual(display(**env), "unset")
                 mapping.write_text(":101\n")
                 self.assertEqual(display(**env), ":101")

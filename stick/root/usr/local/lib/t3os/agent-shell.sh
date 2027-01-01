@@ -7,7 +7,8 @@
 case ${T3OS_AGENT:-} in
   claude) _t3os_key=${CLAUDE_CODE_SESSION_ID:-} ;;
   codex) _t3os_key=${CODEX_THREAD_ID:-} ;;
-  *) _t3os_key=${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}} ;;
+  antigravity|gemini) _t3os_key=${ANTIGRAVITY_CONVERSATION_ID:-} ;;
+  *) _t3os_key=${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}} ;;
 esac
 if [[ $_t3os_key =~ ^[a-zA-Z0-9-]{1,64}$ ]]; then
   # Older T3 servers can still pass the shared viewer's DISPLAY to agents.

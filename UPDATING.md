@@ -127,6 +127,17 @@ even if older release notes say to look in `managed_config.toml`.
   `sudo apt-get update` and `apt-get -s --no-remove dist-upgrade`. For a PC using the
   NVIDIA modules in the setup guide, check that a new kernel gets matching modules
   for the same driver. Leave the upgrade pending if it would drop the driver.
+- **DNS fallback, zswap and journald.** Install `etc/systemd/resolved.conf.d/90-t3os.conf`,
+  `etc/systemd/journald.conf.d/90-t3os.conf`, `etc/tmpfiles.d/90-t3os-cleanup.conf` and
+  `etc/systemd/system/t3os-zswap.service`. Run `sudo systemctl daemon-reload`,
+  `sudo systemctl reload-or-restart systemd-resolved`, `sudo systemctl restart systemd-journald`
+  and `sudo systemctl enable --now t3os-zswap.service`. Check `resolvectl query github.com`,
+  `cat /sys/module/zswap/parameters/enabled` (`Y`) and `t3os doctor`.
+- **Antigravity (Gemini) integration.** If `~/.gemini/config` exists, register `desktop`
+  in `~/.gemini/config/mcp_config.json` (preserving other servers) and link
+  `~/.gemini/config/plugins/t3os-box/rules/AGENTS.md` to `/etc/t3os/AGENTS.md` (and into
+  `~/.t3/userdata/providers/antigravity/*/config/plugins/t3os-box`). `stick/desktop.sh` does
+  this automatically. Check `t3os doctor` (`screen.desktop-mcp` and `manifest.linked`).
 
 **Never do these:**
 

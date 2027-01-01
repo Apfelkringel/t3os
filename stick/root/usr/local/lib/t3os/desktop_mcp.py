@@ -56,7 +56,7 @@ space: dict = {}  # n, display, port once this session has a screen
 lock = threading.RLock()  # current() and spawn() use the screen they checked with display()
 input_lock = threading.Lock()  # a click during typing can send half the text to another field
 notices: list[str] = []  # told to the agent once, in the next tool result
-session = {"key": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}  # Codex: set from each call
+session = {"key": os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")}  # Codex: set from each call
 calling = threading.local()
 cancellations: dict[str | int, threading.Event] = {}
 

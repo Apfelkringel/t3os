@@ -1293,5 +1293,44 @@ class SilentViewerTests(unittest.TestCase):
             self.log_in(0).close()
 
 
+class AntigravityDesktopSetupTests(unittest.TestCase):
+    def test_desktop_sh_configures_antigravity_mcp_and_manifest_plugin(self):
+        text = (STICK / "desktop.sh").read_text()
+        marker = "# Antigravity (Gemini) reads MCP servers"
+        start = text.index("<<'PY'\n", text.index(marker)) + len("<<'PY'\n")
+        end = text.index("\nPY\n", start)
+        snippet = text[start:end]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            ag = home / ".gemini/config"
+            ag.mkdir(parents=True)
+            (ag / "mcp_config.json").write_text("")
+            p_cfg = home / ".t3/userdata/providers/antigravity/deadbeef/config"
+            p_cfg.mkdir(parents=True)
+            env = {**os.environ, "HOME": str(home)}
+
+            # First run populates empty mcp_config.json and links the manifest plugin.
+            subprocess.run([sys.executable, "-c", snippet], env=env, check=True)
+            cfg = json.loads((ag / "mcp_config.json").read_text())
+            self.assertEqual(cfg["mcpServers"]["desktop"],
+                             {"command": "/usr/bin/python3", "args": ["/usr/local/lib/t3os/desktop_mcp.py"]})
+            self.assertEqual((ag / "plugins/t3os-box/rules/AGENTS.md").readlink(), Path("/etc/t3os/AGENTS.md"))
+            self.assertEqual((p_cfg / "plugins/t3os-box").readlink(), ag / "plugins/t3os-box")
+
+            # Existing unrelated servers are preserved on a fresh merge.
+            (ag / "mcp_config.json").write_text(json.dumps({"mcpServers": {"other": {"command": "foo"}}}))
+            subprocess.run([sys.executable, "-c", snippet], env=env, check=True)
+            cfg = json.loads((ag / "mcp_config.json").read_text())
+            self.assertEqual(cfg["mcpServers"]["other"], {"command": "foo"})
+            self.assertIn("desktop", cfg["mcpServers"])
+
+            # A custom desktop server is refused instead of overwritten.
+            (ag / "mcp_config.json").write_text(json.dumps({"mcpServers": {"desktop": {"command": "custom"}}}))
+            res = subprocess.run([sys.executable, "-c", snippet], env=env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("custom desktop server", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

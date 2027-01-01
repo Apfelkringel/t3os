@@ -85,6 +85,12 @@ class DesktopMcpTests(unittest.TestCase):
             server.SHARED_DISPLAY = ":99"
             self.assertNotIn("Downloads", server.open_url("https://example.org"))
 
+    def test_antigravity_conversation_id_becomes_the_session_key(self):
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_CONVERSATION_ID": "conv-1234"}, clear=False):
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            server = load_server()
+            self.assertEqual(server.session["key"], "conv-1234")
+
     def test_screen_info_checks_the_shared_display_before_reporting_it(self):
         server = load_server()
         server.SHARED_DISPLAY = ":99"

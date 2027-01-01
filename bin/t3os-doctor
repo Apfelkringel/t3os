@@ -1051,7 +1051,9 @@ def screen_desktop_mcp(box: Box) -> Result:
         return FAIL, "; ".join([*problems, "Codex cannot read ~/.codex/config.toml"])
     if not server:
         problems.append("not set up in Codex")
+        codex_command = None
     else:
+        codex_command = None
         if server.get("default_tools_approval_mode") != "approve":
             problems.append("Codex asks at each call, and `codex exec` cannot answer")
         if server.get("enabled") is False:
@@ -1064,7 +1066,28 @@ def screen_desktop_mcp(box: Box) -> Result:
                 tools, error = mcp_tools(codex_command, box.env)
                 if "screenshot" not in tools:
                     problems.append("the desktop server does not start in Codex: " + (error or "no screenshot tool"))
-    return (FAIL, "; ".join(problems)) if problems else (OK, "Claude Code and Codex")
+    ag_dir = box.home / ".gemini/config"
+    has_ag = ag_dir.is_dir() and MANIFEST.is_file()
+    if has_ag:
+        ag_raw = read(ag_dir / "mcp_config.json").strip()
+        try:
+            ag_parsed = json.loads(ag_raw) if ag_raw else {}
+            ag_desktop = table(ag_parsed, "mcpServers").get("desktop")
+        except ValueError:
+            problems.append("Antigravity cannot read ~/.gemini/config/mcp_config.json")
+        else:
+            if not ag_desktop:
+                problems.append("not set up in Antigravity")
+            else:
+                ag_cmd = desktop_mcp_command(ag_desktop)
+                if not ag_cmd:
+                    problems.append(f"Antigravity must start the desktop server with /usr/bin/python3 {DESKTOP_MCP}")
+                elif ag_cmd not in (claude_command, codex_command):
+                    tools, error = mcp_tools(ag_cmd, box.env)
+                    if "screenshot" not in tools:
+                        problems.append("the desktop server does not start in Antigravity: " + (error or "no screenshot tool"))
+    label = "Claude Code, Codex and Antigravity" if has_ag else "Claude Code and Codex"
+    return (FAIL, "; ".join(problems)) if problems else (OK, label)
 
 
 @check("screen", "agent-shell", linux_only=True)
@@ -1127,6 +1150,17 @@ def manifest_linked(box: Box) -> Result:
         "Claude Code": read(CLAUDE_MANAGED / "CLAUDE.md") == manifest or linked(box.home / ".claude/CLAUDE.md"),
         "Codex": codex_has_manifest(manifest) or linked(box.home / ".codex/AGENTS.md"),
     }
+    ag_dir = box.home / ".gemini/config"
+    if ag_dir.is_dir() and MANIFEST.is_file():
+        ag_ok = read(ag_dir / "plugins/t3os-box/rules/AGENTS.md") == manifest or linked(ag_dir / "AGENTS.md")
+        ag_providers = box.t3 / "userdata/providers/antigravity"
+        if ag_ok and ag_providers.is_dir():
+            for cfg_dir in ag_providers.glob("*/config"):
+                if cfg_dir.is_dir():
+                    if read(cfg_dir / "plugins/t3os-box/rules/AGENTS.md") != manifest and not linked(cfg_dir / "AGENTS.md"):
+                        ag_ok = False
+                        break
+        loaded["Antigravity"] = ag_ok
     unlinked = [name for name, ok in loaded.items() if not ok]
     return (WARN, "the manifest is not loaded in " + ", ".join(unlinked)) if unlinked else (OK, "")
 

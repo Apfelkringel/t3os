@@ -950,6 +950,57 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(status, doctor.WARN)
                 self.assertIn("2 stale git index.lock", detail)
 
+    def test_antigravity_desktop_mcp_and_manifest_are_checked_when_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            manifest = home / "etc-AGENTS.md"
+            manifest.write_text("# t3os\n")
+            (home / ".claude.json").write_text(json.dumps({
+                "mcpServers": {"desktop": {"command": "/usr/bin/python3", "args": [doctor.DESKTOP_MCP]}}
+            }))
+            (home / ".codex").mkdir()
+            (home / ".codex/config.toml").write_text(
+                '[mcp_servers.desktop]\ncommand = "/usr/bin/python3"\n'
+                f'args = ["{doctor.DESKTOP_MCP}"]\ndefault_tools_approval_mode = "approve"\n'
+            )
+            ag = home / ".gemini/config"
+            ag.mkdir(parents=True)
+            (ag / "mcp_config.json").write_text("")
+            provider_cfg = home / ".t3/userdata/providers/antigravity/abc/config"
+            provider_cfg.mkdir(parents=True)
+            box = mock.Mock(home=home, t3=home / ".t3", env={}, linux=True)
+
+            with mock.patch.object(doctor, "MANIFEST", manifest), \
+                    mock.patch.object(doctor, "CLAUDE_MANAGED", home / "claude-managed"), \
+                    mock.patch.object(doctor, "CODEX_REQUIREMENTS", home / "codex-req"), \
+                    mock.patch.object(doctor, "CODEX_MANAGED", home / "codex-managed"), \
+                    mock.patch.object(doctor, "mcp_tools", return_value=(["screenshot"], "")):
+                (home / "claude-managed").mkdir()
+                (home / "claude-managed/CLAUDE.md").write_text("# t3os\n")
+                (home / ".codex/AGENTS.md").write_text("# t3os\n")
+
+                # Missing Antigravity MCP and manifest both report clearly.
+                status, detail = doctor.screen_desktop_mcp(box)
+                self.assertEqual(status, doctor.FAIL)
+                self.assertIn("Antigravity", detail)
+                m_status, m_detail = doctor.manifest_linked(box)
+                self.assertEqual(m_status, doctor.WARN)
+                self.assertIn("Antigravity", m_detail)
+
+                # Once configured, both pass.
+                (ag / "mcp_config.json").write_text(json.dumps({
+                    "mcpServers": {"desktop": {"command": "/usr/bin/python3", "args": [doctor.DESKTOP_MCP]}}
+                }))
+                rule = ag / "plugins/t3os-box/rules/AGENTS.md"
+                rule.parent.mkdir(parents=True)
+                rule.symlink_to(manifest)
+                p_plugins = provider_cfg / "plugins"
+                p_plugins.mkdir()
+                (p_plugins / "t3os-box").symlink_to(ag / "plugins/t3os-box")
+
+                self.assertEqual(doctor.screen_desktop_mcp(box), (doctor.OK, "Claude Code, Codex and Antigravity"))
+                self.assertEqual(doctor.manifest_linked(box), (doctor.OK, ""))
+
     def test_connect_reports_the_last_transition(self):
         up = "T3 Connect is reachable from other devices. Tunnel connected\n"
         down = "✕ T3 Connect is NOT reachable from other devices\n  cause: dns_failed\n"

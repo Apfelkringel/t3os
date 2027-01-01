@@ -240,6 +240,84 @@ if data != old:
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 PY
+# Antigravity (Gemini) reads MCP servers from ~/.gemini/config/mcp_config.json and
+# loads workspace rules from plugin directories. Set both up when Antigravity is present.
+r 'python3 -' <<'PY'
+import json, os, tempfile
+from pathlib import Path
+
+home = Path.home()
+ag_dir = home / ".gemini/config"
+if not ag_dir.is_dir():
+    raise SystemExit(0)
+
+command, script = "/usr/bin/python3", "/usr/local/lib/t3os/desktop_mcp.py"
+cfg = (ag_dir / "mcp_config.json").resolve()
+raw = cfg.read_bytes() if cfg.exists() else b""
+try:
+    data = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+except ValueError as e:
+    raise SystemExit(f"Cannot read {cfg}. {e}")
+if not isinstance(data, dict):
+    raise SystemExit(f"Expected a JSON object in {cfg}. The file stays as it is.")
+servers = data.setdefault("mcpServers", {})
+if not isinstance(servers, dict):
+    raise SystemExit(f"Expected mcpServers object in {cfg}. The file stays as it is.")
+existing = servers.get("desktop")
+want = {"command": command, "args": [script]}
+if existing is not None:
+    if not (isinstance(existing, dict) and existing.get("command") == command
+            and existing.get("args") in ([script], ["-u", script])):
+        raise SystemExit("Antigravity already has a custom desktop server. Check ~/.gemini/config/mcp_config.json.")
+else:
+    servers["desktop"] = want
+    encoded = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+    with tempfile.NamedTemporaryFile(dir=cfg.parent, delete=False) as tmp:
+        try:
+            tmp.write(encoded)
+            tmp.flush()
+            os.fchmod(tmp.fileno(), (cfg.stat().st_mode & 0o777) if cfg.exists() else 0o600)
+            os.fsync(tmp.fileno())
+            if (cfg.read_bytes() if cfg.exists() else b"") != raw:
+                raise SystemExit(f"{cfg} changed during setup. Run desktop.sh again.")
+            os.replace(tmp.name, cfg)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+plugin = ag_dir / "plugins/t3os-box"
+rules = plugin / "rules"
+rules.mkdir(parents=True, exist_ok=True)
+meta = json.dumps({
+    "name": "t3os-box",
+    "displayName": "t3os Box Manifest",
+    "version": "1.0.0",
+    "description": "Loads /etc/t3os/AGENTS.md into Antigravity sessions on a t3os PC.",
+}, indent=2) + "\n"
+meta_path = plugin / "plugin.json"
+if not meta_path.exists() or meta_path.read_text(encoding="utf-8") != meta:
+    meta_path.write_text(meta, encoding="utf-8")
+link = rules / "AGENTS.md"
+manifest = Path("/etc/t3os/AGENTS.md")
+if not (link.is_symlink() and link.readlink() == manifest):
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to(manifest)
+
+providers = home / ".t3/userdata/providers/antigravity"
+if providers.is_dir():
+    for p_cfg in providers.glob("*/config"):
+        if not p_cfg.is_dir():
+            continue
+        p_plugins = p_cfg / "plugins"
+        p_plugins.mkdir(exist_ok=True)
+        p_link = p_plugins / "t3os-box"
+        if p_link.is_symlink() and p_link.readlink() == plugin:
+            continue
+        if p_link.is_symlink():
+            p_link.unlink()
+        if not p_link.exists():
+            p_link.symlink_to(plugin)
+PY
 
 # Linux keeps new files in memory for up to 30 seconds. Without this, a pulled plug right
 # after the setup leaves them empty, also the t3os command.
