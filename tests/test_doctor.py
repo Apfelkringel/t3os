@@ -678,6 +678,10 @@ class ConfigProbeTests(unittest.TestCase):
                 self.assertIn("default", detail)
                 self.assertEqual(config.read_text(), '[mcp_servers.desktop]\ncommand = "python3"\n')
                 self.assertEqual(box.claude, {"hooks": {}})
+                (home / ".claude").mkdir()
+                (home / ".claude/settings.json").write_text("{")
+                box.claude = None
+                self.assertEqual(doctor.sandbox_harness(box)[0], doctor.WARN)
 
     def test_cli_defaults_do_not_hide_an_override_or_a_broken_setting(self):
         box = mock.Mock(home=Path("/test"), claude={})
@@ -688,6 +692,7 @@ class ConfigProbeTests(unittest.TestCase):
             ({}, 'approval_policy = "never"', doctor.WARN),
             ({}, 'approval_policy = 2', doctor.WARN),
             (None, 'model = "x"', doctor.WARN),
+            ({"defaultMode": []}, 'model = "x"', doctor.WARN),
             ({}, full, doctor.WARN),
             ({"defaultMode": "bypassPermissions"}, full, doctor.OK),
         ]

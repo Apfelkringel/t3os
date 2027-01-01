@@ -356,8 +356,12 @@ virtual machine on 2026-12-20. Where no real hardware was tested, the text says 
 
 ### The doctor prints warnings on a healthy PC
 
-A `WARN` for `sandbox.harness` is normal. Claude Code and Codex ask for permission when you
-start them over SSH. In T3 Code you choose this for each thread. Look at all other lines.
+On t3os, the doctor accepts the default Claude Code and Codex permissions. Over SSH these
+tools can ask for permission. T3 Code lets you choose permissions for each thread.
+
+A `sandbox.harness` warning can be normal if you chose a more restrictive mode. Check
+`t3os doctor --json` for the settings before you start unattended work. You can keep
+permission prompts enabled.
 
 ### Use Linux 7.0 instead of 7.3
 

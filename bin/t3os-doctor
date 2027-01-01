@@ -567,17 +567,40 @@ def sandbox_kvm(box: Box) -> Result:
 @check("sandbox", "harness")
 def sandbox_harness(box: Box) -> Result:
     parts, status = [], OK
+    defaults = True
     if isinstance(box.claude, dict):
-        mode = table(box.claude, "permissions").get("defaultMode") or "default"
+        permissions = box.claude.get("permissions", {})
+        if not isinstance(permissions, dict):
+            return WARN, "invalid Claude permissions"
+        mode = permissions.get("defaultMode", "default")
+        if not isinstance(mode, str):
+            return WARN, "invalid Claude defaultMode"
+        defaults = mode == "default"
         parts.append(f"claude {mode}")
-        status = status if mode == "bypassPermissions" else WARN
+        if mode != "bypassPermissions":
+            status = WARN
+    elif (box.home / ".claude/settings.json").is_file():
+        return WARN, "invalid Claude settings.json"
     codex = read(box.home / ".codex/config.toml")
     if codex:
-        sandbox = toml_top(codex, "sandbox_mode") or "default"
-        approval = toml_top(codex, "approval_policy") or "default"
+        try:
+            settings = toml_table(codex)
+        except ValueError:
+            return WARN, "invalid Codex config.toml"
+        defaults = defaults and "sandbox_mode" not in settings and "approval_policy" not in settings
+        sandbox = settings.get("sandbox_mode", "default")
+        approval = settings.get("approval_policy", "default")
+        if not isinstance(sandbox, str) or not isinstance(approval, str):
+            return WARN, "invalid Codex permissions"
         parts.append(f"codex {sandbox}/{approval}")
-        status = status if (sandbox, approval) == ("danger-full-access", "never") else WARN
-    return (status, ", ".join(parts)) if parts else (SKIP, "no Claude or Codex config")
+        if (sandbox, approval) != ("danger-full-access", "never"):
+            status = WARN
+    if not parts:
+        return SKIP, "no Claude or Codex config"
+    detail = ", ".join(parts)
+    if defaults and MANIFEST.is_file():
+        return OK, detail + ". Over SSH these tools can ask for permission. T3 Code sets permissions per thread."
+    return status, detail
 
 
 # tools: batteries included
