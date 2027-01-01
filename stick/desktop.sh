@@ -179,11 +179,20 @@ if not isinstance(servers, dict) or not isinstance(servers.get("desktop", {}), d
 desktop = servers.setdefault("desktop", {})
 before = set(desktop)
 python = "/usr/bin/python3"
+script = "/usr/local/lib/t3os/desktop_mcp.py"
 previous = "/opt/t3os/desktop-mcp/bin/python"
 migrate = desktop.get("command") == previous
+extend_env = False
 if "url" not in desktop and desktop.get("command", python) in (previous, python):
     desktop["command"] = python
-    desktop.setdefault("args", ["/usr/local/lib/t3os/desktop_mcp.py"])
+    if desktop.setdefault("args", [script]) in ([script], ["-u", script]):
+        # Codex filters the server's environment. Pass the same screen choice as the shell gets.
+        names = desktop.setdefault("env_vars", [])
+        if not isinstance(names, list):
+            raise SystemExit(f"Expected an env_vars list in {p}. The file stays as it is.")
+        if not any((item.get("name") if isinstance(item, dict) else item) == "T3OS_DISPLAY" for item in names):
+            extend_env = "env_vars" in before
+            names.insert(0, "T3OS_DISPLAY")
 desktop.setdefault("default_tools_approval_mode", "approve")
 
 def outside_strings(pattern, start=0):
@@ -199,6 +208,12 @@ added = "".join(f"{key} = {json.dumps(value)}\n" for key, value in desktop.items
 if not header:
     s += "\n[mcp_servers.desktop]\n" + added
 else:
+    if extend_env:
+        # Insert just inside the array to keep comments and multiline entries.
+        array = outside_strings(r"""^[ \t]*(?:env_vars|"env_vars"|'env_vars')[ \t]*=[ \t]*\[""", header.end())
+        if array:
+            separator = ", " if len(names) > 1 else ""
+            s = s[:array.end()] + '"T3OS_DISPLAY"' + separator + s[array.end():]
     if migrate:
         command = outside_strings(rf"""^([ \t]*)(?:command|"command"|'command')[ \t]*=[ \t]*(["']){re.escape(previous)}\2""",
                                   header.end())

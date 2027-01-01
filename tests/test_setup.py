@@ -827,7 +827,37 @@ resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
                     self.assertEqual(entry, tomllib.loads(body))
                 else:
                     self.assertEqual(entry, {"command": "/usr/bin/python3",
-                                             "args": ["/usr/local/lib/t3os/desktop_mcp.py"]})
+                                             "args": ["/usr/local/lib/t3os/desktop_mcp.py"],
+                                             "env_vars": ["T3OS_DISPLAY"]})
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
+    def test_codex_passes_the_chosen_display_only_to_our_desktop(self):
+        import tomllib
+        writer = (STICK / "desktop.sh").read_text().split("r 'python3 -' <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        script = "/usr/local/lib/t3os/desktop_mcp.py"
+        example = 'notes = """\nenv_vars = ["example"]\n"""\n'
+        other = '[mcp_servers.other]\nenv_vars = ["KEEP"]\n'
+        for args, setting, expected in (
+            ([script], 'env_vars = []', ["T3OS_DISPLAY"]),
+            (["-u", script], '"env_vars" = [ # first\n  "OTHER",\n]', ["T3OS_DISPLAY", "OTHER"]),
+            ([script], "env_vars = ['OTHER', 'T3OS_DISPLAY']", ["OTHER", "T3OS_DISPLAY"]),
+            ([script], 'env_vars = [{name="T3OS_DISPLAY"}]', [{"name": "T3OS_DISPLAY"}]),
+            (["custom.py"], 'env_vars = ["OTHER"]', ["OTHER"]),
+        ):
+            with self.subTest(setting=setting, args=args), tempfile.TemporaryDirectory() as home:
+                config = Path(home) / ".codex/config.toml"
+                config.parent.mkdir()
+                body = f'[mcp_servers.desktop]\ncommand = "/usr/bin/python3"\nargs = {json.dumps(args)}\n'
+                config.write_text(body + example + setting + " # keep\n" + other)
+                for _ in range(2):
+                    subprocess.run([sys.executable, "-c", writer], env={"HOME": home}, check=True)
+                    text = config.read_text()
+                    self.assertIn(example, text)
+                    self.assertIn(other, text)
+                    self.assertIn(" # keep", text)
+                    if "# first" in setting:
+                        self.assertIn("# first", text)
+                    self.assertEqual(tomllib.loads(text)["mcp_servers"]["desktop"]["env_vars"], expected)
 
     def test_failed_screen_probe_never_permits_restart(self):
         # Stop at the first write. The preflight must also work with the old client.
