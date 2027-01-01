@@ -455,6 +455,7 @@ class SpaceDaemonTests(unittest.TestCase):
 
     def test_a_failed_stop_keeps_the_profile_and_the_number_in_use(self):
         self.only(1)
+        self.space.forwards = mock.Mock(side_effect=FileNotFoundError("tailscale"))
         spaces = self.space.Spaces()
         n = spaces.create("Claude", "session")
         profile = self.home / ".cache/t3os/spaces/1/chrome/Default/Preferences"
@@ -468,10 +469,67 @@ class SpaceDaemonTests(unittest.TestCase):
             self.assertTrue(Path(self.space.x_socket(n)).is_socket())
             self.assertNotIn(n, spaces.free)
             self.assertFalse((self.by_key / "session").exists())
+            self.assertEqual(self.share(spaces, passes=2)[0], 2)
+            with self.assertRaisesRegex(RuntimeError, "all 1 spaces"):
+                spaces.create("Codex")
+            self.assertTrue(profile.exists())
+        old = profile.parent / "old"
+        old.touch()
         self.mocks["subprocess"].run.return_value.returncode = 0
-        spaces.destroy(n)
-        self.assertFalse(profile.exists())
+        self.assertIsNone(self.share(spaces)[0])
         self.assertEqual(spaces.create("Codex"), n)
+        self.assertFalse(old.exists())
+        self.mocks["sweep"].assert_called_once_with(n, "session")
+
+    def test_setup_becomes_possible_after_a_failed_start_and_stop(self):
+        space = self.space
+        server = space.Server(space.SOCK, space.Session)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.mocks["in_space"].side_effect = OSError("systemd is busy")
+        stop = self.mocks["subprocess"].run
+        stop.side_effect = OSError("systemd is busy")
+        with space.connect() as conn:
+            conn.settimeout(3)
+            self.assertIn("busy", space.request(conn, {"op": "create"})["error"])
+            self.assertIn("error", space.request(conn, {"op": "reserve"}))
+            stop.side_effect = None
+            self.share(space.SPACES)
+            self.assertEqual(space.request(conn, {"op": "reserve"}), {"ok": True})
+        self.mocks["sweep"].assert_called_once()
+
+    def test_a_stop_retry_does_not_block_another_screen(self):
+        self.only(2)
+        self.space.forwards = mock.Mock(side_effect=FileNotFoundError("tailscale"))
+        spaces = self.space.Spaces()
+        n = spaces.create("first")
+        retry, resume = threading.Event(), threading.Event()
+        stop = self.mocks["subprocess"].run
+        stop.return_value.returncode = 1
+        with self.assertRaisesRegex(RuntimeError, "stop"):
+            spaces.release(n)
+
+        def finish(*args, **kwargs):
+            retry.set()
+            resume.wait(5)
+            return subprocess.CompletedProcess(args, 0)
+
+        stop.side_effect = finish
+        other = threading.Thread(target=self.share, args=(spaces,))
+        other.start()
+        try:
+            self.assertTrue(retry.wait(3))
+            self.assertEqual(spaces.create("second"), 2)
+            with self.assertRaisesRegex(RuntimeError, "all 2 spaces"):
+                spaces.create("third")
+        finally:
+            resume.set()
+            other.join(5)
+        self.assertFalse(other.is_alive())
+        self.assertEqual(stop.call_count, 2)
+        self.assertEqual(spaces.create("third"), n)
+        self.assertEqual(spaces.live, {1: "third", 2: "second"})
 
     def test_a_screen_can_remove_its_socket_while_it_stops(self):
         self.only(1)

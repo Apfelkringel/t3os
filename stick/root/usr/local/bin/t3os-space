@@ -354,6 +354,7 @@ class Spaces:
     def __init__(self) -> None:
         self.live: dict[int, str] = {}  # n -> label
         self.free = dict.fromkeys(range(1, MAX + 1))  # in the order they became free
+        self.failed_stops: set[int] = set()
         self.keys: dict[int, str] = {}  # n -> agent session key
         self.lock = threading.Lock()
         self.changed = threading.Event()  # a screen opened or closed
@@ -423,6 +424,13 @@ class Spaces:
         pause, failed = 1, {}
         while True:
             self.changed.clear()
+            # A disconnected session cannot retry a failed stop. Use the same backoff
+            # as for forwards. Do this before sharing, even on a PC without Tailscale.
+            with self.lock:
+                retry = self.failed_stops.copy()
+            for n in retry:
+                with contextlib.suppress(OSError, RuntimeError):
+                    self.stop(n)
             errors = {}
             try:
                 self.share(errors)
@@ -436,7 +444,7 @@ class Spaces:
                 if failed[what] != before.get(what):
                     print(f"Tailscale forwards, {what}:", *failed[what], file=sys.stderr, flush=True)
                     pause = 1
-            woken = self.changed.wait(pause if failed else None)
+            woken = self.changed.wait(pause if failed or self.failed_stops else None)
             pause = 1 if woken else min(2 * pause, 60)
 
     def share(self, errors: dict[str, Exception]) -> None:
@@ -485,12 +493,22 @@ class Spaces:
                     os.remove(f.name)
         # Before the X server and before n is free, so a new space never gets them.
         sweep(n, key)
+        try:
+            self.stop(n)
+        except (OSError, RuntimeError):
+            with self.lock:
+                self.failed_stops.add(n)
+            raise
+        finally:
+            self.changed.set()
+
+    def stop(self, n: int) -> None:
         stop_slices(str(n))
         shutil.rmtree(f"{HOME}/.cache/t3os/spaces/{n}", ignore_errors=True)
         with self.lock:
+            self.failed_stops.discard(n)
             self.live.pop(n, None)
             self.free[n] = None  # last in line, because a script can still have this DISPLAY
-        self.changed.set()
 
     def release(self, n: int) -> None:
         """The connection of screen n ended. T3 Code ends an agent after Stop, and after 2
