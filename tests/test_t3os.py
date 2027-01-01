@@ -1082,9 +1082,10 @@ class UpdateTests(CommandTests):
             self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
 
     def test_clean_dry_run_and_apply_preserve_active_and_chat_data(self):
-        tmp_dir = self.tmp / "tmp"
+        short_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="t3c-")
+        self.addCleanup(short_tmp.cleanup)
+        tmp_dir = Path(short_tmp.name)
         home = self.tmp / "home"
-        tmp_dir.mkdir()
         home.mkdir()
         old = time.time() - 90000
         # Eligible /tmp scratch directories
@@ -1098,6 +1099,31 @@ class UpdateTests(CommandTests):
         (old_pw_art / "trace").write_bytes(b"t" * 512)
         os.utime(old_pw_art / "trace", (old, old))
         os.utime(old_pw_art, (old, old))
+        old_chromium = tmp_dir / "org.chromium.Chromium.abc123"
+        old_chromium.mkdir()
+        os.utime(old_chromium, (old, old))
+        dead_chrome = tmp_dir / "com.google.Chrome.dead01"
+        dead_chrome.mkdir()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead_s:
+            dead_s.bind(str(dead_chrome / "SingletonSocket"))
+        os.utime(dead_chrome / "SingletonSocket", (old, old))
+        os.utime(dead_chrome, (old, old))
+        live_chrome = tmp_dir / "com.google.Chrome.live01"
+        live_chrome.mkdir()
+        live_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        live_sock.bind(str(live_chrome / "SingletonSocket"))
+        live_sock.listen(16)
+        self.addCleanup(live_sock.close)
+        os.utime(live_chrome / "SingletonSocket", (old, old))
+        os.utime(live_chrome, (old, old))
+        old_node_cache = tmp_dir / "node-compile-cache/v24.0.0-old"
+        old_node_cache.mkdir(parents=True)
+        old_2d = time.time() - 200000
+        (old_node_cache / "blob").write_bytes(b"n" * 512)
+        os.utime(old_node_cache / "blob", (old_2d, old_2d))
+        os.utime(old_node_cache, (old_2d, old_2d))
+        fresh_node_cache = tmp_dir / "node-compile-cache/v26.15.1-fresh"
+        fresh_node_cache.mkdir(parents=True)
         # Protected /tmp items: arbitrary playwright* dir, regular file, fresh, held, symlink, spaces, claude-1000
         pw_work = tmp_dir / "playwright-work"
         pw_work.mkdir()
@@ -1139,7 +1165,8 @@ class UpdateTests(CommandTests):
         fresh_lock = fresh_repo / ".git/index.lock"
         fresh_lock.write_text("")
 
-        with mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
+        with mock.patch.dict(os.environ, {"T3CODE_HOME": str(home / ".t3")}), \
+                mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
                 mock.patch.object(t3os.Path, "home", return_value=home), \
                 mock.patch.object(t3os, "open_user_paths", return_value=[str(held_pw / "fd0")]), \
                 mock.patch.object(t3os, "git_is_running", return_value=False):
@@ -1162,13 +1189,16 @@ class UpdateTests(CommandTests):
             # Apply removes only the verified safe items.
             code, out = self.run_command("clean", "--apply")
             self.assertEqual(code, 0, out)
-            self.assertIn("Removed 4 item(s)", out)
+            self.assertIn("Removed 7 item(s)", out)
             self.assertFalse(old_pytest.exists())
             self.assertFalse(old_pw_art.exists())
+            self.assertFalse(old_chromium.exists())
+            self.assertFalse(dead_chrome.exists())
+            self.assertFalse(old_node_cache.exists())
             self.assertFalse(stale_lock.exists())
             self.assertFalse(stale_pack.exists())
-            # Everything protected remains untouched.
-            for keep in (pw_work, pw_file, fresh_pw, held_pw, link_target, sym, spaces, claude_tmp,
+            # Everything protected remains untouched (including live Chrome socket & fresh node compile cache).
+            for keep in (live_chrome, fresh_node_cache, pw_work, pw_file, fresh_pw, held_pw, link_target, sym, spaces, claude_tmp,
                          chat_hist / "session.jsonl", fresh_lock):
                 self.assertTrue(keep.exists() or keep.is_symlink(), keep)
 
@@ -1191,7 +1221,10 @@ class UpdateTests(CommandTests):
                 self.assertTrue(race_tmp.exists())
                 self.assertTrue(race_lock.exists())
 
-            # Git locks/packs owned by another user are never selected or removed.
+            # Git locks AND tmp_pack files owned by another user are never selected or removed.
+            race_pack = repo / ".git/objects/pack/tmp_pack_foreign"
+            race_pack.write_bytes(b"f" * 512)
+            os.utime(race_pack, (old, old))
             with mock.patch.object(t3os.os, "getuid", return_value=os.getuid() + 1), \
                     mock.patch.object(t3os, "open_user_paths", return_value=[]), \
                     mock.patch.object(t3os, "git_is_running", return_value=False):
@@ -1199,6 +1232,7 @@ class UpdateTests(CommandTests):
                 self.assertEqual(code, 0, out)
                 self.assertIn("Nothing to clean.", out)
                 self.assertTrue(race_lock.exists())
+                self.assertTrue(race_pack.exists())
 
 
 class DoctorTests(unittest.TestCase):

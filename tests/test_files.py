@@ -279,7 +279,7 @@ class FileTests(unittest.TestCase):
             self.assertTrue(pw_artifacts.exists())
             # Simulate elapsed age (systemd checks ctime too, which utime cannot backdate).
             aged = Path(tmp, "90-t3os-cleanup-aged.conf")
-            aged.write_text(re.sub(r"\b[12]d$", "0", (ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf").read_text(), flags=re.M))
+            aged.write_text(re.sub(r"\b[127]d$", "0", (ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf").read_text(), flags=re.M))
             subprocess.run(["systemd-tmpfiles", f"--root={tmp}", "--clean",
                             ROOT / "etc/tmpfiles.d/t3os-spaces.conf", aged], check=True)
             self.assertTrue((spaces / "ctl.sock").exists())

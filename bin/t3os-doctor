@@ -1655,6 +1655,12 @@ def git_process_running() -> bool:
     return any(Path(line.strip()).name == "git" for line in out.splitlines() if line.strip())
 
 
+SKIP_LOCK_DIRS = frozenset({
+    "node_modules", "venv", "__pycache__", "target", "dist", "build",
+    "DerivedData", "Pods", "vendor", "site-packages",
+})
+
+
 def find_stale_git_locks(roots: List[Path], min_age_s: float = 300, deadline_s: float = 10) -> Tuple[List[Path], bool]:
     """Find .git/index.lock and worktree index.lock files older than min_age_s."""
     stale: List[Path] = []
@@ -1672,57 +1678,55 @@ def find_stale_git_locks(roots: List[Path], min_age_s: float = 300, deadline_s: 
         if key not in seen:
             seen.add(key)
             pending.append((base, 0))
-    deferred: List[Tuple[Path, int]] = []
-    for queue in (pending[::-1], deferred):
-        while queue:
-            if time.monotonic() > deadline:
-                incomplete = True
-                break
-            folder, depth = queue.pop()
-            git = folder / ".git"
-            has_git = False
+    queue = pending[::-1]
+    while queue:
+        if time.monotonic() > deadline:
+            incomplete = True
+            break
+        folder, depth = queue.pop()
+        git = folder / ".git"
+        has_git = False
+        try:
+            is_dir = git.is_dir() and not git.is_symlink()
+            is_file = git.is_file() and not git.is_symlink()
+        except OSError:
+            is_dir = is_file = False
+        if is_dir:
+            has_git = True
+            candidates = [git / "index.lock", *(git / "worktrees").glob("*/index.lock")]
+            for lock in candidates:
+                try:
+                    st = lock.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= min_age_s:
+                    k = (st.st_dev, st.st_ino)
+                    if k not in seen:
+                        seen.add(k)
+                        stale.append(lock)
+        elif is_file:
+            has_git = True
             try:
-                is_dir = git.is_dir() and not git.is_symlink()
-                is_file = git.is_file() and not git.is_symlink()
-            except OSError:
-                is_dir = is_file = False
-            if is_dir:
-                has_git = True
-                candidates = [git / "index.lock", *(git / "worktrees").glob("*/index.lock")]
-                for lock in candidates:
-                    try:
-                        st = lock.lstat()
-                    except OSError:
-                        continue
+                line = git.read_text(encoding="utf-8", errors="replace").strip()
+                if line.startswith("gitdir:"):
+                    gitdir = Path(line.partition(":")[2].strip())
+                    if not gitdir.is_absolute():
+                        gitdir = (folder / gitdir).resolve()
+                    lock = gitdir / "index.lock"
+                    st = lock.lstat()
                     if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= min_age_s:
                         k = (st.st_dev, st.st_ino)
                         if k not in seen:
                             seen.add(k)
                             stale.append(lock)
-            elif is_file:
-                has_git = True
-                try:
-                    line = git.read_text(encoding="utf-8", errors="replace").strip()
-                    if line.startswith("gitdir:"):
-                        gitdir = Path(line.partition(":")[2].strip())
-                        if not gitdir.is_absolute():
-                            gitdir = (folder / gitdir).resolve()
-                        lock = gitdir / "index.lock"
-                        st = lock.lstat()
-                        if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= min_age_s:
-                            k = (st.st_dev, st.st_ino)
-                            if k not in seen:
-                                seen.add(k)
-                                stale.append(lock)
-                except OSError:
-                    pass
-            if depth == 4:
-                continue
-            target = deferred if has_git and depth else queue
-            with contextlib.suppress(OSError), os.scandir(folder) as entries:
-                target.extend((Path(entry.path), depth + 1) for entry in entries
-                              if entry.name != "node_modules" and not entry.name.startswith(".")
-                              and entry.is_dir(follow_symlinks=False))
+            except OSError:
+                pass
+        if has_git or depth == 4:
+            continue
+        with contextlib.suppress(OSError), os.scandir(folder) as entries:
+            queue.extend((Path(entry.path), depth + 1) for entry in entries
+                         if entry.name not in SKIP_LOCK_DIRS and not entry.name.startswith(".")
+                         and entry.is_dir(follow_symlinks=False))
     return stale, incomplete
 
 

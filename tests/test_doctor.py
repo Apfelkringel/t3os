@@ -968,6 +968,16 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(status, doctor.WARN)
                 self.assertIn("2 stale git index.lock", detail)
 
+            # Repo working trees are not descended into (prevents 10s timeouts on large worktree pools).
+            deep = repo / "packages/sub/deep"
+            deep.mkdir(parents=True)
+            scandir, visited = os.scandir, []
+            with mock.patch.object(doctor, "git_process_running", return_value=False), \
+                    mock.patch.object(doctor.os, "scandir", side_effect=lambda p: visited.append(str(p)) or scandir(p)):
+                doctor.limits_git_locks(box)
+            self.assertNotIn(str(repo), visited)
+            self.assertNotIn(str(repo / "packages"), visited)
+
     def test_antigravity_desktop_mcp_and_manifest_are_checked_when_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
