@@ -101,7 +101,7 @@ class FileTests(unittest.TestCase):
     def test_zswap_service_enables_lz4_when_available_and_falls_back_cleanly(self):
         name = "t3os-zswap.service"
         unit = (ROOT / "etc/systemd/system" / name).read_text()
-        self.assertRegex(unit, r"(?m)^ConditionPathIsWritable=/sys/module/zswap/parameters/enabled$")
+        self.assertRegex(unit, r"(?m)^ConditionPathIsReadWrite=/sys/module/zswap/parameters/enabled$")
         self.assertRegex((STICK / "late.sh").read_text(), rf"systemctl enable (?:[^\n]*\\\n)*[^\n]*{re.escape(name)}")
         [script] = re.findall(r"^ExecStart=/bin/sh -c '(.*)'$", unit, flags=re.M)
         for crypto, expected_comp in (("name : lz4\n", "lz4"), ("name : lzo\n", "lzo")):
@@ -255,12 +255,16 @@ class FileTests(unittest.TestCase):
             (chrome / "SingletonCookie").symlink_to("placeholder")
             scratch = Path(tmp, "tmp/pytest-of-tester/run1")
             scratch.mkdir(parents=True)
-            old = 1_000_000_000
-            for p in (scratch, scratch.parent, spaces, spaces / "ctl.sock", chrome):
-                os.utime(p, (old, old))
+            # First run the real 2d/1d config: fresh files stay and syntax must pass.
             subprocess.run(["systemd-tmpfiles", f"--root={tmp}", "--clean",
                             ROOT / "etc/tmpfiles.d/t3os-spaces.conf",
                             ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf"], check=True)
+            self.assertTrue(scratch.exists())
+            # Simulate elapsed age (systemd checks ctime too, which utime cannot backdate).
+            aged = Path(tmp, "90-t3os-cleanup-aged.conf")
+            aged.write_text(re.sub(r"\b[12]d$", "0", (ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf").read_text(), flags=re.M))
+            subprocess.run(["systemd-tmpfiles", f"--root={tmp}", "--clean",
+                            ROOT / "etc/tmpfiles.d/t3os-spaces.conf", aged], check=True)
             self.assertTrue((spaces / "ctl.sock").exists())
             self.assertTrue((chrome / "SingletonCookie").is_symlink())
             self.assertFalse(scratch.exists())

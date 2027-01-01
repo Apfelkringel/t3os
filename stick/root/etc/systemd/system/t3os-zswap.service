@@ -2,7 +2,7 @@
 # this absorbs memory spikes from parallel builds and browsers without stalling.
 [Unit]
 Description=Enable compressed RAM swap cache (zswap)
-ConditionPathIsWritable=/sys/module/zswap/parameters/enabled
+ConditionPathIsReadWrite=/sys/module/zswap/parameters/enabled
 
 [Service]
 Type=oneshot
