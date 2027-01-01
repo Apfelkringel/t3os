@@ -1023,7 +1023,7 @@ class ParserTests(unittest.TestCase):
                     self.assertIn("BASH_ENV drop-in missing", det)
                     self.assertIn("login-shell hook missing", det)
                     self.assertIn("T3 server does not inherit BASH_ENV", det)
-                    env_dropin.write_text(f"BASH_ENV={doctor.AGENT_SHELL}\n")
+                    env_dropin.write_text(f"BASH_ENV=${{BASH_ENV:-{doctor.AGENT_SHELL}}}\n")
                     prof_dropin.write_text(f". {doctor.AGENT_SHELL}\n")
                     box.t3_env = ["PATH=/usr/bin", f"BASH_ENV={doctor.AGENT_SHELL}"]
                     self.assertEqual(doctor.screen_agent_shell(box),

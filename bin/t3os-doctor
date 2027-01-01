@@ -1125,7 +1125,8 @@ def screen_agent_shell(box: Box) -> Result:
     if has_ag:
         env_lines = [line.strip() for line in read(AGENT_ENV_DROPIN).splitlines()
                      if line.strip() and not line.lstrip().startswith("#")]
-        if f"BASH_ENV={AGENT_SHELL}" not in env_lines:
+        valid_env = {f"BASH_ENV={AGENT_SHELL}", f"BASH_ENV=${{BASH_ENV:-{AGENT_SHELL}}}"}
+        if not (valid_env & set(env_lines)):
             issues.append(f"Antigravity BASH_ENV drop-in missing ({AGENT_ENV_DROPIN})")
         if not any(source.search(line.partition("#")[0]) for line in read(AGENT_PROFILE_DROPIN).splitlines()):
             issues.append(f"Antigravity login-shell hook missing ({AGENT_PROFILE_DROPIN})")

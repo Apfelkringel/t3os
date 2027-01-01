@@ -247,7 +247,7 @@ PY
 # Antigravity (Gemini) reads MCP servers from ~/.gemini/config/mcp_config.json and
 # loads workspace rules from plugin directories. Set both up when Antigravity is present.
 r 'python3 -' <<'PY'
-import json, os, tempfile
+import json, os, shlex, subprocess, tempfile
 from pathlib import Path
 
 home = Path.home()
@@ -319,7 +319,19 @@ elif link.exists():
 else:
     link.symlink_to(manifest)
 
-providers = home / ".t3/userdata/providers/antigravity"
+t3_home = os.environ.get("T3CODE_HOME", "").strip()
+if not t3_home:
+    try:
+        env_out = subprocess.check_output(
+            ["systemctl", "--user", "show", "t3code.service", "-p", "Environment", "--value"],
+            text=True, stderr=subprocess.DEVNULL, timeout=5,
+        )
+        for token in shlex.split(env_out):
+            if token.startswith("T3CODE_HOME=") and token.split("=", 1)[1]:
+                t3_home = token.split("=", 1)[1]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+providers = Path(t3_home or (home / ".t3")) / "userdata/providers/antigravity"
 if providers.is_dir():
     for p_cfg in providers.glob("*/config"):
         if not p_cfg.is_dir():

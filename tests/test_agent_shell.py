@@ -186,7 +186,7 @@ class AgentShellTests(unittest.TestCase):
 
     def test_antigravity_environment_and_login_profile_wire_agent_shell(self):
         env_dropin = (ROOT / "etc/environment.d/90-t3os-agent-shell.conf").read_text()
-        self.assertIn(f"BASH_ENV={HOOK}", env_dropin.splitlines())
+        self.assertIn(f"BASH_ENV=${{BASH_ENV:-{HOOK}}}", env_dropin.splitlines())
         profile_src = (ROOT / "etc/profile.d/90-t3os-agent-shell.sh").read_text()
         with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as x:
             base = Path(tmp)
@@ -216,13 +216,24 @@ class AgentShellTests(unittest.TestCase):
             ).strip()
             self.assertEqual(out_bash, ":101")
 
-            # Non-login Bash inherits BASH_ENV parsed from 90-t3os-agent-shell.conf.
-            parsed = dict(line.split("=", 1) for line in env_dropin.splitlines()
-                          if line.strip() and not line.lstrip().startswith("#"))
+            # Non-login Bash expands BASH_ENV=${BASH_ENV:-...} to agent-shell.sh when unset,
+            # while preserving a user's own BASH_ENV when already set.
+            env_line = next(line.strip() for line in env_dropin.splitlines()
+                            if line.strip() and not line.lstrip().startswith("#"))
+            expanded_default = subprocess.check_output(
+                ["sh", "-ec", f'{env_line.replace(HOOK, str(hook))}; printf "%s" "$BASH_ENV"'],
+                env={"PATH": "/usr/bin:/bin"}, text=True,
+            )
+            self.assertEqual(expanded_default, str(hook))
+            expanded_custom = subprocess.check_output(
+                ["sh", "-ec", f'{env_line.replace(HOOK, str(hook))}; printf "%s" "$BASH_ENV"'],
+                env={"PATH": "/usr/bin:/bin", "BASH_ENV": "/custom/env.sh"}, text=True,
+            )
+            self.assertEqual(expanded_custom, "/custom/env.sh")
             out_env = subprocess.check_output(
                 ["bash", "-ec", 'echo "${DISPLAY-unset}"'],
                 env={"PATH": "/usr/bin:/bin", "DISPLAY": ":99", "ANTIGRAVITY_CONVERSATION_ID": "ag-session",
-                     "BASH_ENV": parsed["BASH_ENV"].replace(HOOK, str(hook))},
+                     "BASH_ENV": expanded_default},
                 text=True, stdin=subprocess.DEVNULL,
             ).strip()
             self.assertEqual(out_env, ":101")

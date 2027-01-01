@@ -1308,7 +1308,8 @@ class AntigravityDesktopSetupTests(unittest.TestCase):
             (ag / "mcp_config.json").write_text("")
             p_cfg = home / ".t3/userdata/providers/antigravity/deadbeef/config"
             p_cfg.mkdir(parents=True)
-            env = {**os.environ, "HOME": str(home)}
+            env = {k: v for k, v in os.environ.items() if k not in ("T3CODE_HOME", "XDG_RUNTIME_DIR")}
+            env["HOME"] = str(home)
 
             # First run populates empty mcp_config.json and links the manifest plugin.
             subprocess.run([sys.executable, "-c", snippet], env=env, check=True)
@@ -1364,6 +1365,13 @@ class AntigravityDesktopSetupTests(unittest.TestCase):
             res = subprocess.run([sys.executable, "-c", snippet], env=env, capture_output=True, text=True)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("already exists", res.stderr)
+
+            # A custom T3CODE_HOME is respected for provider plugin symlinks.
+            custom_t3 = home / "custom-t3"
+            custom_p_cfg = custom_t3 / "userdata/providers/antigravity/feedface/config"
+            custom_p_cfg.mkdir(parents=True)
+            subprocess.run([sys.executable, "-c", snippet], env={**env, "T3CODE_HOME": str(custom_t3)}, check=True)
+            self.assertEqual((custom_p_cfg / "plugins/t3os-box").readlink(), ag / "plugins/t3os-box")
 
 
 if __name__ == "__main__":

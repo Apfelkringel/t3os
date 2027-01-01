@@ -1172,6 +1172,25 @@ class UpdateTests(CommandTests):
                          chat_hist / "session.jsonl", fresh_lock):
                 self.assertTrue(keep.exists() or keep.is_symlink(), keep)
 
+            # TOCTOU re-check: items that become held or active between scan and delete are skipped safely.
+            race_tmp = tmp_dir / "pytest-of-race"
+            race_tmp.mkdir()
+            (race_tmp / "blob").write_bytes(b"r" * 1024)
+            os.utime(race_tmp / "blob", (old, old))
+            os.utime(race_tmp, (old, old))
+            race_lock = repo / ".git/index.lock"
+            race_lock.write_text("")
+            os.utime(race_lock, (old, old))
+            with mock.patch.object(
+                t3os, "open_user_paths",
+                side_effect=[[str(held_pw / "fd0")], [str(held_pw / "fd0"), str(race_tmp / "fd0")], [str(held_pw / "fd0")]],
+            ), mock.patch.object(t3os, "git_is_running", side_effect=[False, True]):
+                code, out = self.run_command("clean", "--apply")
+                self.assertEqual(code, 0, out)
+                self.assertIn("2 skipped", out)
+                self.assertTrue(race_tmp.exists())
+                self.assertTrue(race_lock.exists())
+
 
 class DoctorTests(unittest.TestCase):
     def test_local_probe_has_what_ssh_gives(self):
