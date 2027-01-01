@@ -145,10 +145,15 @@ even if older release notes say to look in `managed_config.toml`.
 - **Wi-Fi power save, SSH tuning and persistent CDP browser.** Install
   `etc/modprobe.d/90-t3os-iwlwifi.conf`, `etc/ssh/sshd_config.d/10-t3os-tuning.conf`, and
   `etc/systemd/user/t3os-browser.service`. Check `sudo sshd -t` before `sudo systemctl reload ssh`.
-  Run `systemctl --user daemon-reload` and `t3os browser start` if you want the persistent
-  signed-in Chrome on `127.0.0.1:9222`. Intel Wi-Fi (`iwlmvm power_scheme=1`) activates on the
-  next reboot (put under `pending`; never bounce Wi-Fi over SSH). Check `t3os browser status`
-  and `t3os doctor` (`screen.agent-browser` and `boot.wifi`).
+  Run `systemctl --user daemon-reload` and `t3os browser start` (or restart `t3os-browser.service`
+  when idle if `UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS` changed so Chrome stays inside its
+  cgroup). Intel Wi-Fi (`iwlmvm power_scheme=1`) activates on the next reboot (put under `pending`;
+  never bounce Wi-Fi over SSH). Check `t3os browser status` and `t3os doctor`
+  (`screen.agent-browser` and `boot.wifi`).
+- **AppArmor `who` override, updater retries and `xclip`.** Install `etc/apparmor.d/local/who`
+  and reload the profile if loaded (`sudo apparmor_parser -r /etc/apparmor.d/who`). Update
+  `usr/local/bin/t3os-update-agents` and `etc/tmpfiles.d/90-t3os-cleanup.conf`, and install
+  `xclip` (`sudo apt-get install -y xclip`) if missing for X11 clipboard tools.
 
 **Never do these:**
 

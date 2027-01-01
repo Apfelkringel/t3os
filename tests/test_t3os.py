@@ -1015,6 +1015,8 @@ class UpdateTests(CommandTests):
             'printf "line2\\nline3\\n"\n'
         )
         (fake / "journalctl").chmod(0o755)
+        (fake / "ss").write_text('#!/bin/sh\n[ -n "${RUN_SS:-}" ] && printf "%b" "$RUN_SS"\nexit 0\n')
+        (fake / "ss").chmod(0o755)
         record = self.tmp / "systemd-run.args"
         ctl_log = self.tmp / "systemctl.log"
         env = {"PATH": f"{fake}:{os.environ['PATH']}", "RUN_RECORD": str(record),
@@ -1055,10 +1057,27 @@ class UpdateTests(CommandTests):
             self.assertEqual(code, 0, out)
             self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
 
-            # List shows both active and failed units; logs reads bounded output from journalctl.
+            # List shows both active and failed units; includes sorted listening ports from MainPID or child cgroup only.
             code, out = self.run_command("run", "list")
             self.assertEqual(code, 0, out)
             self.assertIn("web  active/running  pid=4242", out)
+            self.assertNotIn("ports=", out)
+            os.environ["RUN_SS"] = (
+                'LISTEN 0 511 127.0.0.1:5173 0.0.0.0:* users:(("node",pid=4242,fd=12))\\n'
+                'LISTEN 0 511 [::1]:3000 [::]:* users:(("worker",pid=4243,fd=14))\\n'
+                'LISTEN 0 511 127.0.0.1:9999 0.0.0.0:* users:(("other",pid=9999,fd=15))\\n'
+            )
+            cgroups = {"4243": ["t3os-run-web.service"], "9999": ["t3os-run-web2.service"]}
+            with mock.patch.object(t3os, "pid_cgroup_units", side_effect=lambda p: cgroups.get(p, [])):
+                code, out = self.run_command("run", "list")
+            self.assertEqual(code, 0, out)
+            self.assertIn("web  active/running  pid=4242  ports=3000,5173", out)
+            self.assertNotIn("9999", out)
+            with mock.patch.object(t3os.shutil, "which", side_effect=lambda n: None if n == "ss" else str(fake / n)):
+                code, out = self.run_command("run", "list")
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("ports=", out)
+            os.environ.pop("RUN_SS", None)
             os.environ["LIST_MODE"] = "failed"
             code, out = self.run_command("run", "list")
             self.assertEqual(code, 0, out)

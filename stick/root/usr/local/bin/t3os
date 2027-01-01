@@ -49,7 +49,7 @@ import time
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlencode
 import urllib.request
 
@@ -1130,22 +1130,69 @@ def run_start(args: argparse.Namespace) -> None:
     print(f"Stop: t3os run stop {name}")
 
 
+def pid_cgroup_units(pid: str) -> List[str]:
+    try:
+        cgroup = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line.strip().rsplit("/", 1)[-1] for line in cgroup.splitlines() if line.strip()]
+
+
+def listening_ports_by_unit(unit_pids: Dict[str, str]) -> Dict[str, List[str]]:
+    """Map systemd user unit names to sorted listening TCP ports via exact cgroup leaf or MainPID."""
+    if not unit_pids or not shutil.which("ss"):
+        return {}
+    try:
+        proc = subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    pid_to_main = {pid: unit for unit, pid in unit_pids.items() if pid and pid != "0"}
+    wanted = set(unit_pids)
+    cgroup_cache: Dict[str, List[str]] = {}
+    found: Dict[str, set] = {}
+    for line in proc.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        _, sep, port = fields[3].rpartition(":")
+        if not sep or not port.isdigit():
+            continue
+        for pid in re.findall(r"pid=(\d+)", line):
+            matched = pid_to_main.get(pid)
+            if not matched:
+                if pid not in cgroup_cache:
+                    cgroup_cache[pid] = pid_cgroup_units(pid)
+                matched = next((u for u in cgroup_cache[pid] if u in wanted), None)
+            if matched:
+                found.setdefault(matched, set()).add(port)
+    return {unit: sorted(ports, key=int) for unit, ports in found.items()}
+
+
 def run_list(_: argparse.Namespace) -> None:
     require_systemd_run()
     units = run_units()
     if not units:
         print("No background jobs running.")
         return
+    unit_pids: Dict[str, str] = {}
+    for name, _, _ in units:
+        unit = f"{RUN_PREFIX}{name}.service"
+        unit_pids[unit] = subprocess.run(["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"],
+                                         capture_output=True, text=True, timeout=10).stdout.strip()
+    ports_map = listening_ports_by_unit(unit_pids)
     for name, active, sub in units:
         unit = f"{RUN_PREFIX}{name}.service"
-        pid = subprocess.run(["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"],
-                             capture_output=True, text=True, timeout=10).stdout.strip()
+        pid = unit_pids[unit]
         meta = run_meta(name)
         cwd = meta.get("cwd", "")
         cmd = shlex.join(meta["command"]) if isinstance(meta.get("command"), list) else ""
         parts = [name, f"{active}/{sub}"]
         if pid and pid != "0":
             parts.append(f"pid={pid}")
+        if ports_map.get(unit):
+            parts.append(f"ports={','.join(ports_map[unit])}")
         if cwd:
             parts.append(cwd)
         if cmd:
@@ -1255,11 +1302,7 @@ def browser_service_owns_cdp() -> Tuple[bool, str]:
     def pid_belongs(pid: str) -> bool:
         if main_pid and main_pid != "0" and pid == main_pid:
             return True
-        try:
-            cgroup = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-        return any(line.strip().rsplit("/", 1)[-1] == BROWSER_UNIT for line in cgroup.splitlines() if line.strip())
+        return BROWSER_UNIT in pid_cgroup_units(pid)
 
     owned_ipv4 = False
     foreign_ipv4 = False
@@ -1799,13 +1842,20 @@ def clean(args: argparse.Namespace) -> None:
                             cst = ce.stat(follow_symlinks=False)
                         except FileNotFoundError:
                             continue
+                        except OSError as error:
+                            failed.append(f"{ce.path}: {error.strerror or error}")
+                            continue
                         if (stat.S_ISREG(cst.st_mode) and cst.st_uid == uid
                                 and now - cst.st_mtime >= CLEAN_MIN_NODE_CACHE_AGE_S
                                 and ce.path not in held_set):
-                            with contextlib.suppress(FileNotFoundError):
+                            try:
                                 os.unlink(ce.path)
                                 dir_removed += 1
                                 dir_freed += cst.st_size
+                            except FileNotFoundError:
+                                continue
+                            except OSError as error:
+                                failed.append(f"{ce.path}: {error.strerror or error}")
                 if dir_removed > 0:
                     removed += 1
                     freed += dir_freed
