@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Facts, guidance and feedback for agents on a t3os PC.
+"""Facts, guidance, background jobs and feedback for agents on a t3os PC.
 
   t3os info              version, updates and hardware of this PC
   t3os guide [topic]     known problems and what to do, from the newest release
+  t3os run ...           start, inspect and stop supervised background jobs
   t3os feedback ...      draft a report about t3os. It is sent only after a yes
   t3os update ...        what a newer release changes, and the record of an update
   t3os doctor ...        check this PC. Changes nothing
@@ -32,6 +33,8 @@ import os
 import pwd
 import re
 import secrets
+import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -59,6 +62,9 @@ DOCTOR = Path("/usr/local/bin/t3os-doctor")
 WIFI = Path("/etc/t3os/wifi.yaml")
 CACHE = Path.home() / ".cache/t3os"
 DRAFTS = Path.home() / ".local/state/t3os/feedback"
+RUNS = Path.home() / ".local/state/t3os/runs"
+RUN_PREFIX = "t3os-run-"
+RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 
 KINDS = ("bug", "confusing", "missing_capability", "wrong_docs", "other")
 AREAS = ("install", "update", "kernel", "network", "screens", "browser", "disk", "tools", "guide", "other")
@@ -986,6 +992,185 @@ def notice(entries: List[dict]) -> None:
               f"Check local changes with t3os update. {then}")
 
 
+# -------------------------------------------------------------------- run
+
+
+def run_unit(name: str) -> str:
+    if not RUN_NAME.fullmatch(name) or ".." in name:
+        raise Stop(f"Invalid job name {name!r}. Use letters, digits, dots, underscores or hyphens (max 48 chars).")
+    return f"{RUN_PREFIX}{name}.service"
+
+
+def auto_run_name(command: List[str]) -> str:
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(command[0]).name).strip("-_")[:24] or "job"
+    if not base[0].isalnum():
+        base = "job-" + base
+    return f"{base}-{secrets.token_hex(2)}"
+
+
+def require_systemd_run() -> None:
+    if not shutil.which("systemd-run") or not shutil.which("systemctl"):
+        raise Stop("`t3os run` needs systemd-run and systemctl (Linux user services).")
+
+
+def run_units() -> List[Tuple[str, str, str]]:
+    """Active or failed t3os-run units as (name, active_state, sub_state)."""
+    proc = subprocess.run(
+        ["systemctl", "--user", "list-units", "--all", "--no-legend", "--no-pager", "--plain", f"{RUN_PREFIX}*.service"],
+        capture_output=True, text=True, errors="replace", timeout=10)
+    if proc.returncode != 0:
+        raise Stop(proc.stderr.strip() or "systemctl --user list-units failed")
+    rows = []
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or not parts[0].startswith(RUN_PREFIX) or not parts[0].endswith(".service"):
+            continue
+        name = parts[0][len(RUN_PREFIX):-len(".service")]
+        rows.append((name, parts[2], parts[3]))
+    return rows
+
+
+def run_meta(name: str) -> dict:
+    try:
+        data = json.loads((RUNS / f"{name}.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def run_start(args: argparse.Namespace) -> None:
+    require_systemd_run()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        raise Stop("Give a command to run: t3os run start [--name NAME] -- <command> [args...]")
+    cwd = os.path.abspath(args.cwd or os.getcwd())
+    if not os.path.isdir(cwd):
+        raise Stop(f"Working directory does not exist: {cwd}")
+    name = args.name or auto_run_name(command)
+    unit = run_unit(name)
+    active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=10).returncode == 0
+    if active:
+        if not args.replace:
+            raise Stop(f"Job {name} is already running. Stop it with: t3os run stop {name} (or pass --replace).")
+        stop_proc = subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, text=True, timeout=30)
+        if stop_proc.returncode != 0:
+            raise Stop(stop_proc.stderr.strip() or f"Could not stop existing job {name}.")
+    subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True, timeout=10)
+    RUNS.mkdir(parents=True, mode=0o700, exist_ok=True)
+    log_path = RUNS / f"{name}.log"
+    fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.close(fd)
+    escaped_log = str(log_path).replace("%", "%%")
+    launch = [
+        "systemd-run", "--user",
+        f"--unit={unit}",
+        f"--working-directory={cwd}",
+        "--collect",
+        "--expand-environment=no",
+        "-E", "PATH",
+        "-p", "ExitType=cgroup",
+        "-p", f"StandardOutput=append:{escaped_log}",
+        "-p", f"StandardError=append:{escaped_log}",
+        f"--description=t3os run: {name}",
+        "--", *command,
+    ]
+    proc = subprocess.run(launch, capture_output=True, text=True, errors="replace", timeout=30)
+    if proc.returncode != 0:
+        raise Stop(proc.stderr.strip() or proc.stdout.strip() or f"systemd-run failed with exit {proc.returncode}")
+    meta_path = RUNS / f"{name}.json"
+    part = meta_path.with_suffix(f".{os.getpid()}")
+    meta = {
+        "name": name,
+        "unit": unit,
+        "cwd": cwd,
+        "command": command,
+        "log": str(log_path),
+        "started": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    try:
+        fd = os.open(str(part), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        os.replace(str(part), str(meta_path))
+    finally:
+        with contextlib.suppress(OSError):
+            part.unlink()
+    print(f"Started {name} ({unit})")
+    print(f"Logs: {log_path}")
+    print(f"Stop: t3os run stop {name}")
+
+
+def run_list(_: argparse.Namespace) -> None:
+    require_systemd_run()
+    units = run_units()
+    if not units:
+        print("No background jobs running.")
+        return
+    for name, active, sub in units:
+        unit = f"{RUN_PREFIX}{name}.service"
+        pid = subprocess.run(["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+        meta = run_meta(name)
+        cwd = meta.get("cwd", "")
+        cmd = shlex.join(meta["command"]) if isinstance(meta.get("command"), list) else ""
+        parts = [name, f"{active}/{sub}"]
+        if pid and pid != "0":
+            parts.append(f"pid={pid}")
+        if cwd:
+            parts.append(cwd)
+        if cmd:
+            parts.append(cmd[:120])
+        print("  ".join(parts))
+
+
+def run_logs(args: argparse.Namespace) -> None:
+    if args.lines < 1:
+        raise Stop("--lines must be at least 1.")
+    unit = run_unit(args.name)
+    log_path = RUNS / f"{args.name}.log"
+    if log_path.is_file():
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in lines[-args.lines:]:
+            print(line)
+        return
+    if shutil.which("journalctl"):
+        proc = subprocess.run(["journalctl", "--user", "-u", unit, "-n", str(args.lines), "--no-pager"],
+                              capture_output=True, text=True, errors="replace", timeout=15)
+        if proc.returncode == 0 and proc.stdout.strip():
+            print(proc.stdout.rstrip())
+            return
+    raise Stop(f"No logs found for job {args.name}.")
+
+
+def run_stop(args: argparse.Namespace) -> None:
+    require_systemd_run()
+    if args.all:
+        targets = [name for name, _, _ in run_units()]
+        if not targets:
+            print("No background jobs running.")
+            return
+    elif args.name:
+        run_unit(args.name)
+        targets = [args.name]
+    else:
+        raise Stop("Name a job to stop, or pass --all: t3os run stop <name>")
+    errors = []
+    for name in targets:
+        unit = f"{RUN_PREFIX}{name}.service"
+        proc = subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, text=True, timeout=30)
+        subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True, timeout=10)
+        if proc.returncode != 0:
+            errors.append(f"{name}: {proc.stderr.strip() or f'exit {proc.returncode}'}")
+        else:
+            print(f"Stopped {name} ({unit})")
+    if errors:
+        raise Stop("; ".join(errors))
+
+
+def run_command(args: argparse.Namespace) -> None:
+    {"start": run_start, "list": run_list, "logs": run_logs, "stop": run_stop}[args.action](args)
+
+
 # -------------------------------------------------------------------- main
 
 
@@ -998,6 +1183,24 @@ def parse(argv: List[str]) -> argparse.Namespace:
     sub = verbs.add_parser("guide", help="known problems and what to do")
     sub.add_argument("topic", nargs="?")
     sub.set_defaults(run=guide)
+
+    sub = verbs.add_parser("run", help="start, inspect and stop supervised background jobs",
+                           description="Run long-lived dev servers and background jobs in their own systemd user service "
+                                       "with PATH preserved, ${VAR} untouched, log files, and full cgroup cleanup on stop.")
+    run_actions = sub.add_subparsers(dest="action", metavar="<action>", required=True)
+    one = run_actions.add_parser("start", help="start a supervised background job")
+    one.add_argument("--name", help="short job name (letters, digits, ., _, -)")
+    one.add_argument("--cwd", help="working directory (default: current directory)")
+    one.add_argument("--replace", action="store_true", help="stop an active job with the same name first")
+    one.add_argument("command", nargs=argparse.REMAINDER, help="command to run (prefix with --)")
+    run_actions.add_parser("list", help="list active or failed background jobs")
+    one = run_actions.add_parser("logs", help="show recent log lines for a job")
+    one.add_argument("name")
+    one.add_argument("-n", "--lines", type=int, default=80, help="number of lines to print (default: 80)")
+    one = run_actions.add_parser("stop", help="stop one job or all jobs and their child processes")
+    one.add_argument("name", nargs="?")
+    one.add_argument("--all", action="store_true", help="stop all t3os run jobs")
+    sub.set_defaults(run=run_command)
 
     sub = verbs.add_parser("feedback", help="draft a report about t3os, send it after a yes",
                            description="Draft a report about t3os itself, not about your user's code, and not about a "

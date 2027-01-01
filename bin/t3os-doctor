@@ -1265,7 +1265,7 @@ def jobs_user_services(box: Box) -> Result:
 @check("jobs", "runner")
 def jobs_runner(box: Box) -> Result:
     if run(["t3os", "run", "--help"], env=box.env)[0] == 0:
-        return OK, ""
+        return OK, "t3os run"
     return WARN, "no `t3os run`: agents start servers with nohup or &, which leak or die"
 
 

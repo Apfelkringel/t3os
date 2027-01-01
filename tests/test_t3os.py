@@ -986,6 +986,82 @@ class UpdateTests(CommandTests):
             commands = [hook["command"] for group in hooks for hook in group["hooks"]]
             self.assertIn("/usr/local/bin/t3os update --notice", commands, file)
 
+    def test_run_start_list_logs_stop_and_guards(self):
+        runs = self.tmp / "runs"
+        fake = self.tmp / "runbin"
+        fake.mkdir()
+        (fake / "systemd-run").write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$RUN_RECORD"\n')
+        (fake / "systemd-run").chmod(0o755)
+        (fake / "systemctl").write_text(
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$*" >>"$CTL_LOG"\n'
+            'case "$2" in\n'
+            '  is-active) [ "$ACTIVE" = 1 ] ;;\n'
+            '  list-units) [ "$LIST_EMPTY" = 1 ] || echo "t3os-run-web.service loaded active running t3os run: web" ;;\n'
+            '  show) echo "4242" ;;\n'
+            '  stop|reset-failed) exit 0 ;;\n'
+            'esac\n'
+        )
+        (fake / "systemctl").chmod(0o755)
+        record = self.tmp / "systemd-run.args"
+        ctl_log = self.tmp / "systemctl.log"
+        env = {"PATH": f"{fake}:{os.environ['PATH']}", "RUN_RECORD": str(record),
+               "CTL_LOG": str(ctl_log), "ACTIVE": "0", "LIST_EMPTY": "0"}
+        with mock.patch.object(t3os, "RUNS", runs), mock.patch.dict(os.environ, env):
+            # Help exits 0 (what t3os-doctor jobs.runner checks).
+            help_res = subprocess.run([sys.executable, str(BOX / "usr/local/bin/t3os"), "run", "--help"],
+                                      capture_output=True, text=True)
+            self.assertEqual(help_res.returncode, 0, help_res.stderr)
+
+            # Invalid / traversal names are rejected before spawning anything.
+            for bad in ("../evil", "a/b", ".hidden", "bad name", "a..b"):
+                code, out = self.run_command("run", "start", "--name", bad, "--", "echo", "hi")
+                self.assertEqual(code, 1, (bad, out))
+                self.assertFalse(record.exists())
+
+            # Start passes --expand-environment=no, -E PATH, ExitType=cgroup, and preserves command args.
+            code, out = self.run_command("run", "start", "--name", "web", "--cwd", str(self.tmp),
+                                         "--", "bash", "-c", "echo ${VAR}")
+            self.assertEqual(code, 0, out)
+            argv = record.read_text().splitlines()
+            self.assertIn("--unit=t3os-run-web.service", argv)
+            self.assertIn("--expand-environment=no", argv)
+            self.assertIn("-E", argv)
+            self.assertIn("PATH", argv)
+            self.assertIn("ExitType=cgroup", argv)
+            self.assertEqual(argv[-4:], ["--", "bash", "-c", "echo ${VAR}"])
+            self.assertEqual((runs / "web.log").stat().st_mode & 0o777, 0o600)
+
+            # Duplicate active job is rejected without --replace, and stopped with --replace.
+            os.environ["ACTIVE"] = "1"
+            code, out = self.run_command("run", "start", "--name", "web", "--", "true")
+            self.assertEqual(code, 1)
+            self.assertIn("already running", out)
+            code, out = self.run_command("run", "start", "--name", "web", "--replace", "--", "true")
+            self.assertEqual(code, 0, out)
+            self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
+
+            # List and logs return live status and trailing lines.
+            code, out = self.run_command("run", "list")
+            self.assertEqual(code, 0, out)
+            self.assertIn("web  active/running  pid=4242", out)
+            (runs / "web.log").write_text("line1\nline2\nline3\n")
+            code, out = self.run_command("run", "logs", "web", "-n", "2")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out.splitlines(), ["line2", "line3"])
+            code, _ = self.run_command("run", "logs", "web", "-n", "0")
+            self.assertEqual(code, 1)
+
+            # Stop by name and --all both call systemctl --user stop.
+            ctl_log.write_text("")
+            code, out = self.run_command("run", "stop", "web")
+            self.assertEqual(code, 0, out)
+            self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
+            ctl_log.write_text("")
+            code, out = self.run_command("run", "stop", "--all")
+            self.assertEqual(code, 0, out)
+            self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
+
 
 class DoctorTests(unittest.TestCase):
     def test_local_probe_has_what_ssh_gives(self):
