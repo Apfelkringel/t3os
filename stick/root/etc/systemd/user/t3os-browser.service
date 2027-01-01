@@ -9,6 +9,8 @@ After=t3os-wm.service
 [Service]
 ExecCondition=/bin/sh -c 'u=$$(sed -n s/^T3OS_USER=//p /etc/t3os/settings); [ "$$u" = %u ] || ! id "$$u" >/dev/null 2>&1'
 Environment=DISPLAY=:99
+# Keep Chrome inside this service's cgroup instead of escaping via D-Bus into app-com.google.Chrome-*.scope.
+UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 200); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done; [ -S /tmp/.X11-unix/X99 ] || exit 1; dir="%h/.local/share/t3os/browser"; mkdir -p "$$dir" && chmod 700 "$$dir"; sock=$$(readlink -f "$$dir/SingletonSocket" 2>/dev/null || true); live=0; if [ -r /proc/net/unix ]; then while read -r _ _ _ _ _ _ _ p; do [ -n "$$sock" ] && [ "$$p" = "$$sock" ] && live=1 && break; done < /proc/net/unix; if [ "$$live" = 0 ]; then rm -f "$$dir/SingletonLock" "$$dir/SingletonSocket" "$$dir/SingletonCookie"; fi; fi'
 ExecStart=/usr/bin/google-chrome-stable --no-first-run --no-default-browser-check --password-store=basic --user-data-dir=%h/.local/share/t3os/browser --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --window-size=1440,900 about:blank
 Restart=on-failure

@@ -303,6 +303,14 @@ systemctl() {
         self.assertEqual(len(chrome), 2)
         self.assertIn("app-com.google.Chrome-.scope.d/90-limit.conf", (STICK / "desktop.sh").read_text())
 
+    def test_persistent_browser_service_keeps_chrome_in_its_cgroup(self):
+        unit = (ROOT / "etc/systemd/user/t3os-browser.service").read_text()
+        self.assertIn("UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS", unit)
+        self.assertIn("--remote-debugging-address=127.0.0.1", unit)
+        self.assertIn("MemoryHigh=", unit)
+        self.assertIn("MemoryMax=", unit)
+        self.assertIn("MemorySwapMax=", unit)
+
     def test_setup_does_not_take_our_chrome_wrapper_for_chrome(self):
         setup = (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text()
         self.assertNotRegex(setup, r"command -v google-chrome\b(?!-stable)")
