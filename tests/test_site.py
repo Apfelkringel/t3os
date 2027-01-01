@@ -41,10 +41,15 @@ class SiteTests(unittest.TestCase):
         self.assertIn('<meta property="og:title" content="Apfelkringel t3os fork (unofficial)">', PAGE)
         self.assertIn('<meta property="og:description" content="Unofficial community fork of pingdotgg/t3os on the edition branch.">', PAGE)
         before_main = PAGE.split("<main>", 1)[0]
-        self.assertIn('<aside class="fork-note"', before_main)
-        self.assertIn("Unofficial community fork", before_main)
+        aside = re.search(r'<aside\b[^>]*class="fork-note"[^>]*>(.*?)</aside>', before_main, re.S)
+        self.assertIsNotNone(aside)
+        aside_text = words(aside.group(1))
+        self.assertIn("Unofficial community fork", aside_text)
+        self.assertIn("pingdotgg/t3os", aside_text)
+        self.assertIn("Apfelkringel/t3os", aside_text)
         before_open = PAGE.split('<a class="open"', 1)[0]
-        self.assertIn("Unofficial fork (Apfelkringel/t3os", before_open)
+        start_section = before_open.split('<section class="start"', 1)[1]
+        self.assertIn("Unofficial fork (Apfelkringel/t3os", words(start_section))
 
     def test_a_failed_download_can_be_tried_again(self):
         self.assertIn(f"\n{DOWNLOAD} && cd ~/t3os\n", (ROOT / "docs/setup-by-hand.md").read_text())
