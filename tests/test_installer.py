@@ -828,8 +828,10 @@ class AgentUpdateTests(unittest.TestCase):
     def test_the_hourly_update_leaves_the_codex_server_alone(self):
         result, calls = self.update("codex", "claude")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["curl -fsSL https://chatgpt.com/codex/install.sh", "installer 1",
-                                 "claude install latest", "codex --version", "claude --version"])
+        self.assertEqual(calls, [
+            "curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 --retry-all-errors https://chatgpt.com/codex/install.sh",
+            "installer 1", "claude install latest", "codex --version", "claude --version",
+        ])
 
     def test_a_codex_from_npm_updates_itself(self):
         result, calls = self.update("codex", "claude", codex=".local/lib/node_modules/@openai/codex/bin/codex.js")

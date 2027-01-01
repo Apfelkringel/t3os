@@ -365,6 +365,7 @@ netplan() { echo "$*"; return "$netplan_rc"; }
         mocks = r"""
 ip() { echo 'default via 192.0.2.1'; }
 ping() { :; }
+logger() { :; }
 timeout() { return 124; }
 tailscale() { sleep 60; }
 systemctl() { [ "$1" = -q ] || echo "$*"; }
