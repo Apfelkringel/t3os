@@ -36,7 +36,8 @@ class AgentShellTests(unittest.TestCase):
                               .replace("/usr/local/lib/t3os/screen-apps", str(apps))
                               .replace("/usr/bin/", f"{programs}/"))
             env = {"HOME": tmp, "PATH": f"{programs}:/usr/bin:/bin", "BASH_ENV": str(script),
-                   "CODEX_THREAD_ID": "session", "XDG_DATA_HOME": "mine", "DBUS_SESSION_BUS_ADDRESS": "main"}
+                   "CODEX_THREAD_ID": "session", "XDG_DATA_HOME": "mine", "XDG_RUNTIME_DIR": "shared",
+                   "DBUS_SESSION_BUS_ADDRESS": "main"}
 
             def run(command, **changes):
                 return subprocess.check_output(["bash", "-eu", "-c", command], env=env | changes,
@@ -50,7 +51,11 @@ class AgentShellTests(unittest.TestCase):
                 command = f'env {name} "a file"'
                 normal = ["unset", "mine", "main", "a file"]
                 if name == "gnome-text-editor":
-                    private = ["unset", str(space / "editor"), "autolaunch:", "a file"]
+                    launcher = programs / "dbus-launch"
+                    launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$@"\n')
+                    launcher.chmod(0o755)
+                    private = [str(space), str(space / "editor"), f"--autolaunch={101:032d}",
+                               "--exit-with-x11", str(app), "a file"]
                 else:
                     private = [f"file://{space}/libreoffice", "mine", "main", "a file"]
                     self.assertEqual(run(f"env {name} --headless")[0], "unset")
@@ -66,8 +71,8 @@ class AgentShellTests(unittest.TestCase):
                 own = home / name
                 own.symlink_to(app)
                 self.assertEqual(run(f"command -v {name}", PATH=f"{home}:{programs}"), [str(own)])
-            self.assertEqual(run('echo "${UserInstallation-unset} $XDG_DATA_HOME $DBUS_SESSION_BUS_ADDRESS"'),
-                             ["unset mine main"])
+            values = '${UserInstallation-unset} $XDG_DATA_HOME $XDG_RUNTIME_DIR $DBUS_SESSION_BUS_ADDRESS'
+            self.assertEqual(run(f'echo "{values}"'), ["unset mine shared main"])
 
     def test_shell_follows_screen_without_replacing_user_environment(self):
         settings = json.loads((ROOT / "etc/claude-code/managed-settings.json").read_text())
