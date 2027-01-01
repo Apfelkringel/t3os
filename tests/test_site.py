@@ -41,15 +41,28 @@ class SiteTests(unittest.TestCase):
         self.assertIn('<meta property="og:title" content="Apfelkringel t3os fork (unofficial)">', PAGE)
         self.assertIn('<meta property="og:description" content="Unofficial community fork of pingdotgg/t3os on the edition branch.">', PAGE)
         before_main = PAGE.split("<main>", 1)[0]
-        aside = re.search(r'<aside\b[^>]*class="fork-note"[^>]*>(.*?)</aside>', before_main, re.S)
+        aside = re.search(r'<aside\b([^>]*)class="fork-note"([^>]*)>(.*?)</aside>', before_main, re.S)
         self.assertIsNotNone(aside)
-        aside_text = words(aside.group(1))
+        aside_attrs = f"{aside.group(1)} {aside.group(2)}"
+        hidden_re = r'(?:^|\s)(?:hidden\b|aria-hidden\s*=\s*"true")|display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?(?:\s|;|"|$)'
+        self.assertIsNone(re.search(hidden_re, aside_attrs, re.I))
+        for css_block in re.findall(r'(?:\.fork-note|\.start)[^{]*\{([^}]*)\}', PAGE, re.S):
+            self.assertIsNone(re.search(hidden_re, css_block, re.I))
+        aside_text = words(aside.group(3))
         self.assertIn("Unofficial community fork", aside_text)
         self.assertIn("pingdotgg/t3os", aside_text)
         self.assertIn("Apfelkringel/t3os", aside_text)
+        self.assertIn("branch edition", aside_text)
+        self.assertNotIn("branch main", aside_text.lower())
         before_open = PAGE.split('<a class="open"', 1)[0]
-        start_section = before_open.split('<section class="start"', 1)[1]
-        self.assertIn("Unofficial fork (Apfelkringel/t3os", words(start_section))
+        start_match = re.search(r'<section\b([^>]*)class="start"([^>]*)>(.*)$', before_open, re.S)
+        self.assertIsNotNone(start_match)
+        self.assertIsNone(re.search(hidden_re, f"{start_match.group(1)} {start_match.group(2)}", re.I))
+        start_text = words(start_match.group(3))
+        self.assertIn("Unofficial fork (Apfelkringel/t3os, edition branch).", start_text)
+        self.assertIn('href="https://github.com/Apfelkringel/t3os/tree/edition"', PAGE)
+        self.assertNotIn("Apfelkringel/t3os/tree/main", PAGE)
+        self.assertNotIn("--branch main", PAGE)
 
     def test_a_failed_download_can_be_tried_again(self):
         self.assertIn(f"\n{DOWNLOAD} && cd ~/t3os\n", (ROOT / "docs/setup-by-hand.md").read_text())
