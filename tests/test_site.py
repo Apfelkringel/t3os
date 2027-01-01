@@ -37,6 +37,12 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(link.split("?")[0], "https://app.t3.codes/new")
         self.assertEqual(parse_qs(urlsplit(link).query), {"prompt": [prompt]})
         self.assertNotIn("https://t3os.dev/", PAGE)
+        self.assertIn("<title>Apfelkringel t3os fork (unofficial)</title>", PAGE)
+        self.assertIn('<meta property="og:title" content="Apfelkringel t3os fork (unofficial)">', PAGE)
+        self.assertIn('<meta property="og:description" content="Unofficial community fork of pingdotgg/t3os on the edition branch.">', PAGE)
+        before_main = PAGE.split("<main>", 1)[0]
+        self.assertIn('<aside class="fork-note"', before_main)
+        self.assertIn("Unofficial community fork", before_main)
         before_open = PAGE.split('<a class="open"', 1)[0]
         self.assertIn("Unofficial fork (Apfelkringel/t3os", before_open)
 
