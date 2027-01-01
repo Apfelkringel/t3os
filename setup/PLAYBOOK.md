@@ -59,10 +59,14 @@ If the user wants to update an existing box, stop here and follow
 [Updates](../docs/daily-use.md#updates). A reinstall erases the disk.
 An agent on the box does that update.
 
-If `~/t3os/bin/fork-sync` exists, this is a fork. Run `~/t3os/bin/fork-sync` and
-keep this checkout. If it prepares a release or cannot verify the current one,
-stop before building and follow [Maintaining the fork](../README.md#maintaining-the-fork).
-If the fork is current, continue at step 2.
+If `~/t3os/bin/fork-sync` exists, this is a fork. Check that `~/t3os` is a clean
+Git clone on the `edition` branch (run `git -C ~/t3os pull --ff-only` if it was
+cloned earlier; if `~/t3os` already existed from an official release without
+`bin/fork-sync`, rename it first and move only `stick/.cache/ubuntu-*.iso` into
+the new clone). Then run `~/t3os/bin/fork-sync` and keep this checkout. If it
+prepares a release or cannot verify the current one, stop before building and
+follow [Maintaining the fork](../README.md#maintaining-the-fork). If the fork
+is current, continue at step 2.
 
 The next two checks apply only to an official release or checkout.
 
@@ -86,8 +90,11 @@ First check two things, because each one can stop the setup.
   In native Windows, stop after you explain it.
 
 Then start the downloads in the background:
-`~/t3os/stick/build.sh fetch`. It gets the Ubuntu ISO (2.9 GB) and the package layer of
-this release (1.2 GB). Both resume after a break, and it checks both checksums. With the
+`~/t3os/stick/build.sh fetch`. It gets the Ubuntu ISO (2.9 GB) and, in a release
+tarball with `stick/layer.sha256`, the package layer of this release (1.2 GB).
+In a Git clone of this fork, `fetch` downloads only the Ubuntu ISO and the PC
+installs packages on its first start. Both downloads resume after a break, and
+it checks both checksums. With the
 layer, the PC downloads almost no packages at its first start. If only the layer fails,
 run fetch once more. If it fails again, go on without it: the first start then takes
 longer. If a tool is missing, it names the tool and stops before the download. Install

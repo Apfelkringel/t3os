@@ -461,16 +461,23 @@ class FileTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, error)
 
     def test_every_link_to_this_repo_is_the_right_one(self):
-        """With a wrong address, `t3os` and the doctor never see a new release."""
+        """Runtime tools stay on upstream releases; only fork install docs link the fork."""
         repo, owners = STICK.parent, {}
+        expected = {
+            "README.md": {"pingdotgg", "Apfelkringel"},
+            "docs/setup-by-hand.md": {"pingdotgg", "Apfelkringel"},
+            "site/public/index.html": {"pingdotgg", "Apfelkringel"},
+            "tests/test_site.py": {"Apfelkringel"},
+        }
         for path in repo.rglob("*"):
             name = path.relative_to(repo)
-            if path.is_file() and not {".git", ".cache", "__pycache__"} & set(name.parts):
+            if path.is_file() and not {".git", ".cache", "__pycache__", ".audit"} & set(name.parts):
                 found = re.findall(r"github(?:usercontent)?\.com[/:](?:repos/)?([\w-]+)/t3os\b", path.read_text(errors="ignore"))
                 if found:
                     owners[str(name)] = set(found)
-        self.assertEqual({name: who for name, who in owners.items() if who != {"pingdotgg"}}, {})
-        for name in ("README.md", "bin/t3os-doctor", "stick/root/usr/local/bin/t3os"):
+        unexpected = {name: who for name, who in owners.items() if who != expected.get(name, {"pingdotgg"})}
+        self.assertEqual(unexpected, {})
+        for name in ("README.md", "docs/setup-by-hand.md", "site/public/index.html", "bin/t3os-doctor", "stick/root/usr/local/bin/t3os"):
             self.assertIn(name, owners)
 
     def test_every_release_says_what_an_installed_box_needs(self):

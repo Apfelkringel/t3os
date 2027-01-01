@@ -1,9 +1,9 @@
 <img src="docs/header.svg" alt="t3os" width="100%">
 
 > [!IMPORTANT]
-> This fork adds fixes to the latest t3os release it has tested. The download in **Start**
-> gets the official release. To use the fork, start with a full clone on the `edition` branch and
-> follow [the setup playbook](setup/PLAYBOOK.md) from that folder. Read
+> This is an unofficial community fork of [pingdotgg/t3os](https://github.com/pingdotgg/t3os)
+> on the `edition` branch. **Start** below sets up this fork from a full Git clone. Want the
+> official release instead? Use [pingdotgg/t3os](https://github.com/pingdotgg/t3os). Read
 > [Maintaining the fork](#maintaining-the-fork) before updating.
 
 > [!WARNING]
@@ -79,13 +79,21 @@ keep their usual behavior. Push your work to keep a copy on another machine.
 ## Start
 
 **This erases the spare PC.** Open a coding agent on your own computer: T3 Code, Claude Code or
-Codex. Paste this:
+Codex. Paste this to install this fork (`edition` branch, requires `git`):
 
 ```text
-Set up t3os for me. Run this command, then follow ~/t3os/setup/PLAYBOOK.md:
-sh -c 'd=$(mktemp -d ~/.t3os.XXXXXX) && curl -fsSL https://github.com/pingdotgg/t3os/releases/latest/download/t3os.tar.gz | tar xzf - -C "$d" && mv "$d/t3os" ~ && rmdir "$d"'
-If ~/t3os already exists, use that folder.
+Set up this unofficial t3os fork for me. Run this command, then follow ~/t3os/setup/PLAYBOOK.md:
+sh -c 'test ! -e "$HOME/t3os" && d=$(mktemp -d "$HOME/.t3os.XXXXXX") && (git clone --branch edition https://github.com/Apfelkringel/t3os.git "$d/t3os" && test ! -e "$HOME/t3os" && mv "$d/t3os" "$HOME/t3os"; rc=$?; rm -rf -- "$d"; exit "$rc")'
+If ~/t3os already exists, check that it is Apfelkringel/t3os on the edition branch before using it.
 ```
+
+**Already running official t3os?** You do not need to erase the disk. Ask an agent on the PC:
+
+```text
+Switch this PC to the unofficial Apfelkringel/t3os fork on the edition branch. Clone https://github.com/Apfelkringel/t3os.git cleanly and follow UPDATING.md using `update adopt`.
+```
+
+Want the official upstream release instead? Follow [pingdotgg/t3os](https://github.com/pingdotgg/t3os).
 
 The agent looks at how your computer is set up and shows you one short plan. Say "go", and
 it makes the stick, tells you what to press on the PC, and connects everything. Plan 30 to

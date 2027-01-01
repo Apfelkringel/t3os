@@ -12,14 +12,14 @@ First install the tools that you need:
 
 - **Mac:** run `xcode-select --install`, and then `brew install xorriso` with
   [Homebrew](https://brew.sh).
-- **Ubuntu or Debian:** run `sudo apt install python3 curl xorriso`.
-- **Fedora:** run `sudo dnf install xorriso`.
-- **Arch:** run `sudo pacman -S libisoburn`.
+- **Ubuntu or Debian:** run `sudo apt install git python3 curl xorriso`.
+- **Fedora:** run `sudo dnf install git xorriso`.
+- **Arch:** run `sudo pacman -S git libisoburn`.
 
-Then get t3os:
+Then get this fork (`edition` branch; for the official release see [pingdotgg/t3os](https://github.com/pingdotgg/t3os)):
 
 ```sh
-sh -c 'd=$(mktemp -d ~/.t3os.XXXXXX) && curl -fsSL https://github.com/pingdotgg/t3os/releases/latest/download/t3os.tar.gz | tar xzf - -C "$d" && mv "$d/t3os" ~ && rmdir "$d"'
+sh -c 'test ! -e "$HOME/t3os" && d=$(mktemp -d "$HOME/.t3os.XXXXXX") && (git clone --branch edition https://github.com/Apfelkringel/t3os.git "$d/t3os" && test ! -e "$HOME/t3os" && mv "$d/t3os" "$HOME/t3os"; rc=$?; rm -rf -- "$d"; exit "$rc")'
 cd ~/t3os
 ```
 
