@@ -202,7 +202,7 @@ agents = next(group for group in scope.parents if group.name == "app-t3code-agen
 total, all_swap = limits(agents.parent)
 print("Memory and swap per scope:", memory, swap, "all agents:", total, all_swap)
 assert 0 < 2 * memory < total < ram // 2
-assert 0 < swap < all_swap
+assert (swap, all_swap) == (5 * 1024**3, 8 * 1024**3)
 high = (agents / "memory.high").read_text().strip()
 assert high == "max" or total < int(high)
 server = subprocess.check_output(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", "t3code.service"], text=True).strip()

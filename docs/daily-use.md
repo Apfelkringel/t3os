@@ -194,9 +194,10 @@ the same spaces at the start of each line. Then run
 them. `ssh t3os 'du -sh ~/.cache/* | sort -h | tail'` shows the largest folders.
 
 **The memory gets full.** The fork gives each T3 Code agent scope up to 22% of
-RAM and 4 GiB of swap. Several threads can share a scope. For all agents of
-one user, `app-t3code.slice` limits RAM to 48% and swap to 8 GiB. Two full
-scopes leave room for other commands. The group stays below the threshold
+RAM and 5 GiB of swap. Several threads can share a scope. Pages can count
+against both limits while Linux writes them to disk. All agents of one user
+share 8 GiB of swap and up to 48% of RAM in `app-t3code.slice`. Two scopes
+at their RAM limits leave room for other commands. The group stays below the threshold
 where T3 Code can slow down every agent at once, as low as half the RAM.
 The T3 Code service runs outside this group.
 
