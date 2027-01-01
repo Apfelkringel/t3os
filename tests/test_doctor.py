@@ -662,6 +662,44 @@ class DesktopMcpTests(unittest.TestCase):
 
 
 class ConfigProbeTests(unittest.TestCase):
+    def test_t3os_accepts_the_installed_cli_defaults_without_granting_more_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".codex").mkdir()
+            config = home / ".codex/config.toml"
+            config.write_text('[mcp_servers.desktop]\ncommand = "python3"\n')
+            box = mock.Mock(home=home, claude={"hooks": {}})
+            with mock.patch.object(doctor, "MANIFEST", home / "AGENTS.md"):
+                self.assertEqual(doctor.sandbox_harness(box)[0], doctor.WARN)
+                doctor.MANIFEST.touch()
+                status, detail = doctor.sandbox_harness(box)
+                self.assertEqual(status, doctor.OK)
+                self.assertIn("T3 Code", detail)
+                self.assertIn("default", detail)
+                self.assertEqual(config.read_text(), '[mcp_servers.desktop]\ncommand = "python3"\n')
+                self.assertEqual(box.claude, {"hooks": {}})
+
+    def test_cli_defaults_do_not_hide_an_override_or_a_broken_setting(self):
+        box = mock.Mock(home=Path("/test"), claude={})
+        full = 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n'
+        cases = [
+            ({"defaultMode": "plan"}, 'model = "x"', doctor.WARN),
+            ({}, 'sandbox_mode = "workspace-write"', doctor.WARN),
+            ({}, 'approval_policy = "never"', doctor.WARN),
+            ({}, 'approval_policy = 2', doctor.WARN),
+            (None, 'model = "x"', doctor.WARN),
+            ({}, full, doctor.WARN),
+            ({"defaultMode": "bypassPermissions"}, full, doctor.OK),
+        ]
+        if sys.version_info >= (3, 11):
+            cases.append(({}, 'sandbox_mode = "broken', doctor.WARN))
+        with mock.patch.object(doctor, "MANIFEST", Path(__file__)):
+            for permissions, codex, expected in cases:
+                box.claude = {"permissions": permissions}
+                with self.subTest(permissions=permissions, codex=codex), \
+                        mock.patch.object(doctor, "read", return_value=codex):
+                    self.assertEqual(doctor.sandbox_harness(box)[0], expected)
+
     def test_only_active_hooks_in_the_right_sections_count(self):
         box = mock.Mock(plain={}, env={}, t3_env=[])
         hook = doctor.AGENT_SHELL
