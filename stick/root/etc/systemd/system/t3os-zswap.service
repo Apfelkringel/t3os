@@ -1,0 +1,13 @@
+# Compress swapped pages in RAM before writing to disk swap. On 8-16 GB boxes
+# this absorbs memory spikes from parallel builds and browsers without stalling.
+[Unit]
+Description=Enable compressed RAM swap cache (zswap)
+ConditionPathIsWritable=/sys/module/zswap/parameters/enabled
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'dir=/sys/module/zswap/parameters; if [ -w "$dir/compressor" ] && grep -Eq "^name[[:space:]]*:[[:space:]]*lz4$" /proc/crypto 2>/dev/null; then echo lz4 >"$dir/compressor" || true; fi; if [ -w "$dir/max_pool_percent" ]; then echo 20 >"$dir/max_pool_percent"; fi; if [ -w "$dir/shrinker_enabled" ]; then echo Y >"$dir/shrinker_enabled" || true; fi; echo Y >"$dir/enabled"'
+
+[Install]
+WantedBy=multi-user.target

@@ -1443,7 +1443,16 @@ def limits_swap(box: Box) -> Result:
     size = run(["sudo", "-n", "lvs", "--noheadings", "--nosuffix", "--units", "b", "-o", "vg_size", root])[1].strip()
     want = swap_target(ram, int(size) if size.isdigit() else None)
     # 10% slack for RAM the firmware keeps.
-    return (OK if total >= want * 0.9 else WARN), f"{gb(total)} swap, {gb(ram)} RAM"
+    status = OK if total >= want * 0.9 else WARN
+    detail = f"{gb(total)} swap, {gb(ram)} RAM"
+    zswap = read("/sys/module/zswap/parameters/enabled").strip()
+    if zswap == "Y":
+        comp = read("/sys/module/zswap/parameters/compressor").strip()
+        detail += f", zswap on ({comp})" if comp else ", zswap on"
+    elif zswap == "N" and MANIFEST.is_file():
+        status = WARN
+        detail += ", zswap off (enable t3os-zswap.service)"
+    return status, detail
 
 
 @check("limits", "cpu", linux_only=True)

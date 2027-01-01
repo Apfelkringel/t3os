@@ -98,6 +98,29 @@ class FileTests(unittest.TestCase):
             self.assertEqual(done.returncode == 0, runs, more)  # a changed value stays
         self.assertLess(base.name, vm.name)  # logind sorts by name, in /etc and /run together. The last one wins.
 
+    def test_zswap_service_enables_lz4_when_available_and_falls_back_cleanly(self):
+        name = "t3os-zswap.service"
+        unit = (ROOT / "etc/systemd/system" / name).read_text()
+        self.assertRegex(unit, r"(?m)^ConditionPathIsWritable=/sys/module/zswap/parameters/enabled$")
+        self.assertRegex((STICK / "late.sh").read_text(), rf"systemctl enable (?:[^\n]*\\\n)*[^\n]*{re.escape(name)}")
+        [script] = re.findall(r"^ExecStart=/bin/sh -c '(.*)'$", unit, flags=re.M)
+        for crypto, expected_comp in (("name : lz4\n", "lz4"), ("name : lzo\n", "lzo")):
+            with self.subTest(expected_comp=expected_comp), tempfile.TemporaryDirectory() as tmp:
+                params = Path(tmp, "params")
+                params.mkdir()
+                (params / "compressor").write_text("lzo\n")
+                (params / "max_pool_percent").write_text("10\n")
+                (params / "shrinker_enabled").write_text("N\n")
+                (params / "enabled").write_text("N\n")
+                proc_crypto = Path(tmp, "crypto")
+                proc_crypto.write_text(crypto)
+                cmd = script.replace("/sys/module/zswap/parameters", str(params)).replace("/proc/crypto", str(proc_crypto))
+                subprocess.run(["sh", "-c", cmd], check=True)
+                self.assertEqual((params / "compressor").read_text().strip(), expected_comp)
+                self.assertEqual((params / "max_pool_percent").read_text().strip(), "20")
+                self.assertEqual((params / "shrinker_enabled").read_text().strip(), "Y")
+                self.assertEqual((params / "enabled").read_text().strip(), "Y")
+
     def test_the_login_screen_leaves_the_file_of_ubuntu_alone(self):
         """/etc/issue is a config file of base-files. When we change it, its next version stops apt with a question."""
         ours = [path for path in [STICK / "late.sh", *ROOT.rglob("*")] if path.is_file() and

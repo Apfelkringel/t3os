@@ -903,6 +903,26 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(doctor.swap_target(ram * gb, group * gb + 5) // gb, size)
         self.assertEqual(doctor.swap_target(64 * gb, None), 64 * gb)
 
+    def test_limits_swap_reports_zswap_status_on_t3os(self):
+        meminfo = "MemTotal:       8388608 kB\nSwapTotal:     33554432 kB\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "AGENTS.md")
+            manifest.write_text("box")
+            for enabled, comp, expected_status, needle in (
+                ("Y\n", "lz4\n", doctor.OK, "zswap on (lz4)"),
+                ("N\n", "lzo\n", doctor.WARN, "zswap off"),
+                ("", "", doctor.OK, "swap"),
+            ):
+                files = {"/proc/meminfo": meminfo, "/sys/module/zswap/parameters/enabled": enabled,
+                         "/sys/module/zswap/parameters/compressor": comp}
+                with self.subTest(enabled=enabled.strip()), \
+                        mock.patch.object(doctor, "MANIFEST", manifest), \
+                        mock.patch.object(doctor, "read", side_effect=lambda p, d="": files.get(str(p), d)), \
+                        mock.patch.object(doctor, "run", side_effect=[(0, "/dev/root\n", ""), (0, "", "")]):
+                    status, detail = doctor.limits_swap(mock.Mock())
+                    self.assertEqual(status, expected_status)
+                    self.assertIn(needle, detail)
+
     def test_connect_reports_the_last_transition(self):
         up = "T3 Connect is reachable from other devices. Tunnel connected\n"
         down = "✕ T3 Connect is NOT reachable from other devices\n  cause: dns_failed\n"
