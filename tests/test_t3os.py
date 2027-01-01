@@ -1256,8 +1256,23 @@ class UpdateTests(CommandTests):
         fake = self.tmp / "browserbin"
         fake.mkdir()
         ctl_log = self.tmp / "browser-ctl.log"
-        (fake / "systemctl").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >>"$CTL_LOG"\n')
+        state_file = self.tmp / "browser-active"
+        (fake / "systemctl").write_text(
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$*" >>"$CTL_LOG"\n'
+            'case "$2" in\n'
+            '  enable) echo 1 >"$STATE_FILE" ;;\n'
+            '  stop) rm -f "$STATE_FILE" ;;\n'
+            '  is-active) [ -f "$STATE_FILE" ] ;;\n'
+            '  show) echo "${MAIN_PID:-4242}" ;;\n'
+            'esac\n'
+        )
         (fake / "systemctl").chmod(0o755)
+        (fake / "ss").write_text(
+            '#!/bin/sh\n'
+            'printf \'LISTEN 0 5 127.0.0.1:%s 0.0.0.0:* users:(("chrome",pid=%s,fd=10))\\n\' "$CDP_PORT" "${SS_PID:-4242}"\n'
+        )
+        (fake / "ss").chmod(0o755)
 
         class CdpHandler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -1284,10 +1299,28 @@ class UpdateTests(CommandTests):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
 
-        env = {"PATH": f"{fake}:{os.environ['PATH']}", "CTL_LOG": str(ctl_log)}
+        env = {"PATH": f"{fake}:{os.environ['PATH']}", "CTL_LOG": str(ctl_log),
+               "STATE_FILE": str(state_file), "CDP_PORT": str(port), "MAIN_PID": "4242", "SS_PID": "4242"}
         with mock.patch.object(t3os, "BROWSER_CDP_URL", f"http://127.0.0.1:{port}"), \
                 mock.patch.dict(os.environ, env):
+            # If another browser already occupies the CDP port while the service is stopped,
+            # start refuses and status/url do not report the foreign browser as t3os-browser.
+            os.environ["SS_PID"] = "9999"
             code, out = self.run_command("browser", "start")
+            self.assertEqual(code, 1)
+            self.assertIn("another browser", out)
+            code, out = self.run_command("browser", "status")
+            self.assertEqual(code, 0, out)
+            self.assertIn("stopped", out)
+            self.assertIn("another process", out)
+            code, out = self.run_command("browser", "url")
+            self.assertEqual(code, 1)
+
+            # When the port is free until t3os-browser starts, start succeeds and owns CDP.
+            os.environ["SS_PID"] = "4242"
+            with mock.patch.object(t3os, "browser_cdp_version",
+                                   side_effect=[None, {"Browser": "Chrome/159.0", "webSocketDebuggerUrl": "ws://127.0.0.1/1"}]):
+                code, out = self.run_command("browser", "start")
             self.assertEqual(code, 0, out)
             self.assertIn(f"CDP: http://127.0.0.1:{port}", out)
             self.assertIn("Chrome/159.0", out)
@@ -1302,15 +1335,30 @@ class UpdateTests(CommandTests):
             self.assertEqual(code, 0, out)
             self.assertEqual(out.strip(), f"http://127.0.0.1:{port}")
 
+            # After stop, even if a foreign listener still answers on the port, status reports stopped.
             ctl_log.write_text("")
             code, out = self.run_command("browser", "stop")
             self.assertEqual(code, 0, out)
             self.assertIn("--user stop t3os-browser.service", ctl_log.read_text())
+            code, out = self.run_command("browser", "status")
+            self.assertEqual(code, 0, out)
+            self.assertIn("stopped", out)
+            code, out = self.run_command("browser", "url")
+            self.assertEqual(code, 1)
 
-        # When CDP is stopped, status reports stopped and url exits 1.
+            # If a foreign process owns the port even while the service is active, start fails cleanly.
+            state_file.write_text("1\n")
+            os.environ["SS_PID"] = "9999"
+            code, out = self.run_command("browser", "start")
+            self.assertEqual(code, 1)
+            self.assertIn("held by another process", out)
+
+        # When CDP is stopped completely, status reports stopped and url exits 1.
         srv.shutdown()
         srv.server_close()
-        with mock.patch.object(t3os, "BROWSER_CDP_URL", f"http://127.0.0.1:{port}"):
+        state_file.unlink(missing_ok=True)
+        with mock.patch.object(t3os, "BROWSER_CDP_URL", f"http://127.0.0.1:{port}"), \
+                mock.patch.dict(os.environ, env):
             code, out = self.run_command("browser", "status")
             self.assertEqual(code, 0, out)
             self.assertEqual(out.strip(), "stopped")
@@ -1320,6 +1368,8 @@ class UpdateTests(CommandTests):
 
         # Timeout waiting for systemctl --user enable --now returns a clean exit 1, not a traceback.
         with mock.patch.object(t3os.shutil, "which", return_value="/usr/bin/systemctl"), \
+                mock.patch.object(t3os, "browser_service_active", return_value=False), \
+                mock.patch.object(t3os, "browser_cdp_version", return_value=None), \
                 mock.patch.object(t3os.subprocess, "run", side_effect=subprocess.TimeoutExpired(["systemctl"], 50)):
             code, out = self.run_command("browser", "start")
             self.assertEqual(code, 1)
