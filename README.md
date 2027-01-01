@@ -70,6 +70,12 @@ the tested commit with `git push origin edition` if `origin` is your fork.
 If the release was withdrawn, the tag changed or the changes conflict, review them
 by hand. Submit individual fixes upstream from its current main branch.
 
+On a PC running the fork, use `git t3os-commit` in place of `git commit` for work
+you want to survive a power cut. It runs Git with your usual hooks and settings,
+then waits for Linux to flush the file systems holding the repository and index.
+That can take time when other jobs are writing to the same disk. Plain Git commands
+keep their usual behavior. Push your work to keep a copy on another machine.
+
 ## Start
 
 **This erases the spare PC.** Open a coding agent on your own computer: T3 Code, Claude Code or

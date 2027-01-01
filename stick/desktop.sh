@@ -40,7 +40,7 @@ r 'w=~/.config/t3os/wallpaper.png
 COPYFILE_DISABLE=1 tar -C "$here/root" -cf - \
   etc/systemd/user/t3os-display.service etc/systemd/user/t3os-wm.service \
   etc/systemd/user/t3os-panel.service etc/xdg/t3os/tint2rc etc/xdg/t3os/Xresources \
-  usr/local/lib/t3os/panel usr/local/lib/t3os/release usr/local/bin/google-chrome \
+  usr/local/lib/t3os/panel usr/local/lib/t3os/release usr/local/bin/google-chrome usr/local/bin/git-t3os-commit \
   usr/local/share/t3os usr/local/share/fonts/t3os usr/local/share/themes/t3os \
   etc/gtk-3.0/settings.ini etc/gtk-4.0/settings.ini usr/share/glib-2.0/schemas/90_t3os.gschema.override \
   usr/local/share/dbus-1/services/org.freedesktop.portal.Desktop.service \

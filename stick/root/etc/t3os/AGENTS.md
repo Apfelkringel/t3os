@@ -9,6 +9,7 @@
 - At the login page of a website, ask your user to sign in on your screen, not in chat. Give them the address from `screen_info`. The VNC password is in `~/.config/t3os/vnc-password` on the computer that they used for the setup. Only the last three disconnected screens keep their logins, for up to 30 minutes.
 - Browser and Electron sandboxes work. Do not add `--no-sandbox`.
 - Use `~/Code` for repos and `~/.cache` for large temporary files. `/tmp` is on the root disk, which is small on most boxes.
+- Use `git t3os-commit` here with the same arguments as `git commit`. It waits for Linux to write the commit and index to disk. If that fails, check `git log` and `git status` before retrying.
 - Check space with `df -h / ~ ~/.t3/userdata`. T3 Code data can fill its own volume. Keep large builds in the worktree. Use `cp --reflink=auto` for copies on the same file system.
 - To run Python on another box, send it on stdin: `ssh host 'python3 -' < script.py`. In a shell, a stray `import` line starts a screenshot tool that can block the screen.
 - Before a large build, check `nproc`, `free -h` and `cat /proc/pressure/{cpu,memory}`. Other agents share this host.

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+work=$(git rev-parse --absolute-git-dir)
+git commit "$@"
+
+set -- "$common"
+if [ "$work" != "$common" ]; then set -- "$@" "$work"; fi
+if [ -n "${GIT_OBJECT_DIRECTORY:-}" ]; then set -- "$@" "$GIT_OBJECT_DIRECTORY"; fi
+if [ -n "${GIT_INDEX_FILE:-}" ]; then set -- "$@" "$(dirname -- "$GIT_INDEX_FILE")"; fi
+if ! sync -f -- "$@"; then
+  echo "Git finished, but the write to disk failed. Check git log and git status before retrying." >&2
+  exit 1
+fi
