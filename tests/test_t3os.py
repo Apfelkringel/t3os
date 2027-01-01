@@ -1349,21 +1349,42 @@ class UpdateTests(CommandTests):
                 mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
                 mock.patch.object(t3os.Path, "home", return_value=home), \
                 mock.patch.object(t3os, "open_user_paths", return_value=held_list), \
-                mock.patch.object(t3os, "git_is_running", return_value=False):
-            code, out = self.run_command("clean")
-            self.assertEqual(code, 0, out)
-            self.assertIn("node-cache-files", out)
-            self.assertIn("claude-tmp", out)
-            self.assertIn("tmp-file", out)
+                mock.patch.object(t3os, "git_is_running", return_value=False), \
+                mock.patch.object(t3os, "claude_is_running", return_value=False):
+            # While Claude Code is running, no /tmp/claude-<uid> scratch dirs are touched.
+            with mock.patch.object(t3os, "claude_is_running", return_value=True):
+                code, out = self.run_command("clean")
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("claude-tmp", out)
 
+            # TOCTOU: if Claude starts between scan and delete, claude-tmp is skipped cleanly.
+            with mock.patch.object(t3os, "claude_is_running", side_effect=[False, True]):
+                code, out = self.run_command("clean", "--apply")
+                self.assertEqual(code, 0, out)
+                self.assertIn("claude started running", out)
+                self.assertTrue(old_uuid.exists())
+                for gone in (stale_crx, stale_chromium_file, pw_dl, pup_dir, nc_stale):
+                    self.assertFalse(gone.exists(), gone)
+
+            # Once Claude is no longer running, the abandoned >3d UUID scratch dir is removed cleanly.
             code, out = self.run_command("clean", "--apply")
             self.assertEqual(code, 0, out)
-            self.assertIn("Removed 6 item(s)", out)
-            for gone in (stale_crx, stale_chromium_file, pw_dl, pup_dir, nc_stale, old_uuid):
-                self.assertFalse(gone.exists(), gone)
+            self.assertIn("Removed 1 item(s)", out)
+            self.assertFalse(old_uuid.exists())
             for kept in (fresh_crx, held_crx, sym_crx, sym_target, nc_dir, nc_held, nc_fresh,
                          claude_root, bundled / "skill.md", recent_uuid, held_uuid, non_uuid):
                 self.assertTrue(kept.exists() or kept.is_symlink(), kept)
+
+        # claude_is_running detects both PATH `claude` and native versioned binaries, ignoring unrelated commands.
+        for ps_out, expected in (
+            ("999999 /home/octocat/.local/bin/claude --resume abc\n", True),
+            ("999999 /home/octocat/.local/share/claude/versions/2.1.358 --print\n", True),
+            ("999999 /usr/bin/env FOO=1 /home/octocat/.local/share/claude/versions/2.1.358\n", True),
+            ("999999 ccusage claude session\n", False),
+            (f"{os.getpid()} /home/octocat/.local/bin/claude\n", False),
+        ):
+            with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
+                self.assertEqual(t3os.claude_is_running(), expected, ps_out)
 
     def test_browser_start_status_url_and_stop(self):
         fake = self.tmp / "browserbin"

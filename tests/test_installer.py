@@ -810,9 +810,21 @@ class AgentUpdateTests(unittest.TestCase):
             bin_dir, log = Path(tmp, ".local/bin"), Path(tmp, "log")
             bin_dir.mkdir(parents=True)
             for name in (*tools, "curl"):
-                script = f'#!/bin/sh\necho "{name} $*" >>{log}\n'
                 if name == "curl":
-                    script += f"echo 'echo installer $CODEX_NON_INTERACTIVE >>{log}'\n"
+                    script = (
+                        '#!/bin/sh\n'
+                        'out=""\n'
+                        'logged=""\n'
+                        'while [ "$#" -gt 0 ]; do\n'
+                        '  if [ "$1" = -o ]; then out=$2; logged="$logged -o <tmp>"; shift 2; continue; fi\n'
+                        '  logged="$logged $1"; shift\n'
+                        'done\n'
+                        f'echo "curl$logged" >>{log}\n'
+                        f'if [ -n "$out" ]; then echo \'echo installer $CODEX_NON_INTERACTIVE >>{log}\' >"$out"; '
+                        f'else echo \'echo installer $CODEX_NON_INTERACTIVE >>{log}\'; fi\n'
+                    )
+                else:
+                    script = f'#!/bin/sh\necho "{name} $*" >>{log}\n'
                 file = Path(tmp, codex) if name == "codex" else Path(bin_dir, name)
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(script)
@@ -829,7 +841,7 @@ class AgentUpdateTests(unittest.TestCase):
         result, calls = self.update("codex", "claude")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
-            "curl -fsSL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 5 --retry-all-errors https://chatgpt.com/codex/install.sh",
+            "curl -fsSL --connect-timeout 15 --max-time 60 --retry 2 --retry-delay 5 --retry-max-time 120 --retry-all-errors -o <tmp> https://chatgpt.com/codex/install.sh",
             "installer 1", "claude install latest", "codex --version", "claude --version",
         ])
 
@@ -899,7 +911,14 @@ class AgentUpdateIsolationTests(unittest.TestCase):
         release.parent.mkdir(parents=True)
         (self.bin / "codex").rename(release)
         (self.bin / "codex").symlink_to(release)
-        for reply in ("exit 0", "echo 'touch \"$HOME/ran\"'; exit 18"):
+        partial_to_out = (
+            'while [ "$#" -gt 0 ]; do\n'
+            '  if [ "$1" = -o ]; then printf \'touch "$HOME/ran"\\n\' >"$2"; break; fi\n'
+            '  shift\n'
+            'done\n'
+            'exit 18'
+        )
+        for reply in ("exit 0", partial_to_out):
             self.stub("curl", reply)
             process = self.command()
             process.communicate(timeout=10)

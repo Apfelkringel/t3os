@@ -1510,6 +1510,34 @@ def git_is_running() -> bool:
     return any_process_running(("git",))
 
 
+def claude_is_running() -> bool:
+    """True when any other running Claude Code process is active (fail-closed if ps fails)."""
+    if any_process_running(("claude",)):
+        return True
+    try:
+        proc = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    if proc.returncode != 0:
+        return True
+    self_pid = str(os.getpid())
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split()
+        if len(parts) < 2 or parts[0] == self_pid:
+            continue
+        argv = parts[1:]
+        if "/claude/versions/" in argv[0]:
+            return True
+        if Path(argv[0]).name == "env":
+            for tok in argv[1:]:
+                if tok.startswith("-") or "=" in tok:
+                    continue
+                if "/claude/versions/" in tok:
+                    return True
+                break
+    return False
+
+
 def live_unix_sockets() -> Optional[set]:
     """Paths of currently bound Unix domain sockets from Linux /proc/net/unix, or None if unavailable."""
     proc_unix = Path("/proc/net/unix")
@@ -1638,13 +1666,14 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                         if stale_files > 0:
                             items.append(("node-cache-files", child, stale_bytes))
         # Abandoned Claude Code /tmp/claude-<uid>/-<project>/<uuid> scratchpad/task dirs (never ~/.claude).
+        # Skip completely while any Claude Code process is running so long-idle live sessions keep scratch files.
         claude_root = tmp_dir / f"claude-{uid}"
         try:
             cr_st = claude_root.lstat()
             cr_ok = stat.S_ISDIR(cr_st.st_mode) and not stat.S_ISLNK(cr_st.st_mode) and cr_st.st_uid == uid
         except OSError:
             cr_ok = False
-        if cr_ok:
+        if cr_ok and not claude_is_running():
             with contextlib.suppress(OSError), os.scandir(claude_root) as proj_entries:
                 for proj_entry in proj_entries:
                     if not proj_entry.name.startswith("-"):
@@ -1781,6 +1810,10 @@ def clean(args: argparse.Namespace) -> None:
             held_set = set(held)
             if kind in ("tmp", "node-cache", "claude-tmp"):
                 if kind == "claude-tmp":
+                    if claude_is_running():
+                        print(f"Skipped {path}: claude started running")
+                        skipped += 1
+                        continue
                     anc_ok = True
                     for anc in (path.parent, path.parent.parent):
                         ast = anc.lstat()

@@ -1485,23 +1485,27 @@ TMP_WARN_BYTES = 8 * 2**30
 TMP_WARN_ENTRIES = 10000
 
 
-def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, bool]:
+def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, bool, bool]:
     """Count top-level entries and bounded same-filesystem bytes under /tmp without following symlinks."""
     try:
         root_st = root.lstat()
     except OSError:
-        return 0, 0, False
+        return 0, 0, False, False
     if not stat.S_ISDIR(root_st.st_mode):
-        return 0, 0, False
+        return 0, 0, False, False
     root_dev = root_st.st_dev
     entries = 0
     total = 0
-    partial = False
+    hit_limit = False
+    timed_out = False
     deadline = time.monotonic() + deadline_s
     stack: List[str] = []
     with contextlib.suppress(OSError), os.scandir(root) as it:
         for entry in it:
             entries += 1
+            if entries % 512 == 0 and time.monotonic() > deadline:
+                timed_out = True
+                break
             try:
                 st = entry.stat(follow_symlinks=False)
             except OSError:
@@ -1512,13 +1516,21 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, bool]:
                 stack.append(entry.path)
             else:
                 total += st.st_size
-    while stack:
-        if total >= TMP_WARN_BYTES or time.monotonic() > deadline:
-            partial = True
+    seen = 0
+    while stack and not timed_out:
+        if total >= TMP_WARN_BYTES:
+            hit_limit = True
+            break
+        if time.monotonic() > deadline:
+            timed_out = True
             break
         cur = stack.pop()
         with contextlib.suppress(OSError), os.scandir(cur) as it:
             for entry in it:
+                seen += 1
+                if seen % 512 == 0 and time.monotonic() > deadline:
+                    timed_out = True
+                    break
                 try:
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
@@ -1530,9 +1542,11 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, bool]:
                 else:
                     total += st.st_size
                     if total >= TMP_WARN_BYTES:
-                        partial = True
+                        hit_limit = True
                         break
-    return entries, total, partial
+        if hit_limit or timed_out:
+            break
+    return entries, total, hit_limit, timed_out
 
 
 @check("limits", "tmp", linux_only=True)
@@ -1542,10 +1556,12 @@ def limits_tmp(box: Box) -> Result:
         return WARN, "cannot read /tmp filesystem"
     if fs == "tmpfs":
         return WARN, f"/tmp is tmpfs ({gb(shutil.disk_usage('/tmp').total)} of RAM): agents fill it"
-    entries, total, partial = tmp_usage(TMP_DIR)
+    entries, total, hit_limit, timed_out = tmp_usage(TMP_DIR)
     if total >= TMP_WARN_BYTES or entries >= TMP_WARN_ENTRIES:
-        size_note = f"{gb(total)}+" if partial else gb(total)
+        size_note = f"{gb(total)}+" if (hit_limit or timed_out) else gb(total)
         return WARN, f"{fs}, /tmp has {entries} entries ({size_note}); run: t3os clean"
+    if timed_out:
+        return WARN, f"{fs}, /tmp scan timed out ({entries} entries, {gb(total)}+ scanned); inspect /tmp or run: t3os clean"
     return OK, fs
 
 

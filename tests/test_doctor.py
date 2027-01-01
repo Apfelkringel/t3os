@@ -563,6 +563,14 @@ class DiskMountTests(unittest.TestCase):
                     status, detail = doctor.limits_tmp(box)
                     self.assertEqual(status, doctor.WARN)
                     self.assertIn("1 entries", detail)
+            (root / "sub").mkdir()
+            (root / "sub/file.bin").write_bytes(b"y" * 16)
+            with mock.patch.object(doctor, "TMP_DIR", root), \
+                    mock.patch.object(doctor, "run", return_value=(0, "ext4 /tmp\n", "")), \
+                    mock.patch.object(doctor.time, "monotonic", side_effect=[0.0, 5.0]):
+                status, detail = doctor.limits_tmp(box)
+                self.assertEqual(status, doctor.WARN)
+                self.assertIn("timed out", detail)
 
 
 class GitPackTests(unittest.TestCase):
