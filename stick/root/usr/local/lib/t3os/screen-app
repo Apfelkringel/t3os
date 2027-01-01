@@ -8,8 +8,10 @@ case $screen in
     space=$HOME/.cache/t3os/spaces/$((${screen#:} - 100))
     if [ "${T3OS_SCREEN#* }" = "$screen" ] && [ -z "$T3OS_DISPLAY" ] && [ -d "$space" ]; then
       if [ "$app" = gnome-text-editor ]; then
-        # New tabs follow the bus. Recovered drafts follow the data directory.
-        export DBUS_SESSION_BUS_ADDRESS=autolaunch: XDG_DATA_HOME="$space/editor"
+        # D-Bus can find the shared bus in the runtime directory or by its 32-digit key on X11.
+        export XDG_RUNTIME_DIR="$space" XDG_DATA_HOME="$space/editor"
+        bus_id=$(printf '%032d' "${screen#:}")
+        exec dbus-launch --autolaunch="$bus_id" --exit-with-x11 "/usr/bin/$app" "$@"
       elif [ -z "$UserInstallation" ]; then
         for arg do
           case $arg in
