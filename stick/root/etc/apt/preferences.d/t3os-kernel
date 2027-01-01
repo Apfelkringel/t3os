@@ -5,3 +5,19 @@ Pin-Priority: -10
 Package: linux-image-generic-hwe-26.04-edge linux-image-7.3.* linux-image-unsigned-7.3.* linux-modules-7.3.* linux-main-modules-*-7.3.*
 Pin: release n=stonking*
 Pin-Priority: 500
+
+# The 26.10 security build for the previous kernel uses older NVIDIA drivers
+# than 26.04, even though its package version sorts higher. Keep the backup.
+Package: linux-*-nvidia-*7.3.0-23-generic
+Pin: release n=stonking*
+Pin-Priority: -10
+
+# Only the two drivers in the setup guide. Other branches can switch drivers.
+# The metapackages need the exact same version of their modules.
+Package: linux-modules-nvidia-580-generic-hwe-26.04-edge linux-modules-nvidia-620-open-generic-hwe-26.04-edge
+Pin: release n=stonking*
+Pin-Priority: 500
+
+Package: linux-modules-nvidia-580-7.3.*-generic linux-modules-nvidia-620-open-7.3.*-generic linux-objects-nvidia-580-7.3.*-generic linux-signatures-nvidia-7.3.*-generic
+Pin: release n=stonking*
+Pin-Priority: 500

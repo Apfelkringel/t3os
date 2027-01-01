@@ -212,6 +212,59 @@ class FileTests(unittest.TestCase):
             self.assertIn("--expand-environment=no", command.split())
 
     @unittest.skipUnless(shutil.which("apt-get"), "needs apt")
+    def test_kernel_updates_bring_only_the_installed_nvidia_driver(self):
+        # Simulate a full upgrade from 26.04 with the kernel and its modules already in 26.10.
+        def package(name, version=2, depends="", installed=False):
+            fields = "Status: install ok installed\n" if installed else f"Filename: {name}.deb\nSize: 1\n"
+            if depends:
+                fields += f"Depends: {depends}\n"
+            return f"Package: {name}\nVersion: {version}\nArchitecture: amd64\n{fields}\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lists = root / "var/lib/apt/lists"
+            lists.mkdir(parents=True)
+            config = root / "apt.conf"
+            config.write_text(f'Dir "{root}";\nDir::Etc::preferencesparts "{ROOT}/etc/apt/preferences.d";\n'
+                              f'Dir::Etc::sourceparts "{ROOT}/etc/apt/sources.list.d";\nDir::State::status "{root}/status";\n'
+                              'APT::Architecture "amd64";\nDir::Bin::dpkg "/bin/false";\n')
+            # The same kernel can also be available in 26.04, with a different package version.
+            (root / "etc/apt").mkdir(parents=True)
+            (root / "etc/apt/sources.list").write_text("deb http://archive.ubuntu.com/ubuntu resolute-security restricted\n")
+            source = "archive.ubuntu.com_ubuntu_dists_stonking-security_"
+            native = source.replace("stonking", "resolute")
+            (lists / (source + "Release")).write_text("Suite: stonking-security\nCodename: stonking\n")
+            (lists / (native + "Release")).write_text("Suite: resolute-security\nCodename: resolute\n")
+            kernel = "linux-image-generic-hwe-26.04-edge"
+            image = "linux-image-7.3.0-27-generic"
+            (lists / (source + "main_binary-amd64_Packages")).write_text(package(kernel, depends=image) + package(image))
+            modules = {}
+            keep = ["nvidia-driver-580", "linux-modules-nvidia-615-open-generic-hwe-26.04-edge",
+                    "linux-modules-nvidia-580-7.3.0-23-generic"]
+            restricted = "".join(package(name) for name in keep)
+            local = ""
+            for driver in ("580", "620-open"):
+                meta = f"linux-modules-nvidia-{driver}-generic-hwe-26.04-edge"
+                module = f"linux-modules-nvidia-{driver}-7.3.0-27-generic"
+                extra = ["linux-objects-nvidia-580-7.3.0-27-generic", "linux-signatures-nvidia-7.3.0-27-generic"]
+                deps = extra if driver == "580" else []
+                modules[meta] = [module, *deps]
+                restricted += package(meta, depends=module + " (= 2)") + package(module, depends=", ".join([image, *deps]))
+                restricted += "".join(package(name) for name in deps)
+                local += package(meta, "2~26.04", module + " (= 2~26.04)") + package(module, "2~26.04")
+            (lists / (source + "restricted_binary-amd64_Packages")).write_text(restricted)
+            (lists / (native + "restricted_binary-amd64_Packages")).write_text(local)
+            for meta in (None, *modules):
+                with self.subTest(meta=meta):
+                    installed = [kernel, *keep, meta] if meta else [kernel]
+                    (root / "status").write_text("".join(package(name, 1, installed=True) for name in installed))
+                    result = subprocess.run(["apt-get", "-s", "--no-remove", "dist-upgrade"], capture_output=True,
+                                            text=True, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "APT_CONFIG": str(config)})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    expected = [kernel, image] + ([meta, *modules[meta]] if meta else [])
+                    self.assertCountEqual(re.findall(r"^Inst (\S+)", result.stdout, re.M), expected, result.stdout)
+
+    @unittest.skipUnless(shutil.which("apt-get"), "needs apt")
     def test_apt_get_waits_for_another_agent_to_finish_installing(self):
         import fcntl
         import os
