@@ -1308,8 +1308,15 @@ class AntigravityDesktopSetupTests(unittest.TestCase):
             (ag / "mcp_config.json").write_text("")
             p_cfg = home / ".t3/userdata/providers/antigravity/deadbeef/config"
             p_cfg.mkdir(parents=True)
-            env = {k: v for k, v in os.environ.items() if k not in ("T3CODE_HOME", "XDG_RUNTIME_DIR")}
+            fake_bin = home / "fake-bin"
+            fake_bin.mkdir()
+            fake_ctl = fake_bin / "systemctl"
+            fake_ctl.write_text('#!/bin/sh\n[ -n "${FAKE_T3_ENV:-}" ] && case "$*" in *Environment*) echo "$FAKE_T3_ENV"; exit 0 ;; esac\nexit 1\n')
+            fake_ctl.chmod(0o755)
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("T3CODE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
             env["HOME"] = str(home)
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '/usr/bin:/bin')}"
 
             # First run populates empty mcp_config.json and links the manifest plugin.
             subprocess.run([sys.executable, "-c", snippet], env=env, check=True)
@@ -1366,12 +1373,19 @@ class AntigravityDesktopSetupTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("already exists", res.stderr)
 
-            # A custom T3CODE_HOME is respected for provider plugin symlinks.
+            # A custom T3CODE_HOME (via env or t3code.service Environment) is respected for provider plugin symlinks.
             custom_t3 = home / "custom-t3"
             custom_p_cfg = custom_t3 / "userdata/providers/antigravity/feedface/config"
             custom_p_cfg.mkdir(parents=True)
             subprocess.run([sys.executable, "-c", snippet], env={**env, "T3CODE_HOME": str(custom_t3)}, check=True)
             self.assertEqual((custom_p_cfg / "plugins/t3os-box").readlink(), ag / "plugins/t3os-box")
+
+            svc_t3 = home / "svc-t3"
+            svc_p_cfg = svc_t3 / "userdata/providers/antigravity/cafebabe/config"
+            svc_p_cfg.mkdir(parents=True)
+            subprocess.run([sys.executable, "-c", snippet],
+                           env={**env, "FAKE_T3_ENV": f"T3CODE_HOME={svc_t3} OTHER=1"}, check=True)
+            self.assertEqual((svc_p_cfg / "plugins/t3os-box").readlink(), ag / "plugins/t3os-box")
 
 
 if __name__ == "__main__":

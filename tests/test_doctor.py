@@ -1028,6 +1028,10 @@ class ParserTests(unittest.TestCase):
                     box.t3_env = ["PATH=/usr/bin", f"BASH_ENV={doctor.AGENT_SHELL}"]
                     self.assertEqual(doctor.screen_agent_shell(box),
                                      (doctor.OK, "Claude, Codex and Antigravity hooks configured"))
+                    # A user's custom BASH_ENV does not trigger a permanent false restart warning.
+                    box.t3_env = ["PATH=/usr/bin", "BASH_ENV=/home/tester/custom-env.sh"]
+                    self.assertEqual(doctor.screen_agent_shell(box),
+                                     (doctor.OK, "Claude, Codex and Antigravity hooks configured"))
 
     def test_connect_reports_the_last_transition(self):
         up = "T3 Connect is reachable from other devices. Tunnel connected\n"

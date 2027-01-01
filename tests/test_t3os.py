@@ -1191,6 +1191,15 @@ class UpdateTests(CommandTests):
                 self.assertTrue(race_tmp.exists())
                 self.assertTrue(race_lock.exists())
 
+            # Git locks/packs owned by another user are never selected or removed.
+            with mock.patch.object(t3os.os, "getuid", return_value=os.getuid() + 1), \
+                    mock.patch.object(t3os, "open_user_paths", return_value=[]), \
+                    mock.patch.object(t3os, "git_is_running", return_value=False):
+                code, out = self.run_command("clean", "--apply")
+                self.assertEqual(code, 0, out)
+                self.assertIn("Nothing to clean.", out)
+                self.assertTrue(race_lock.exists())
+
 
 class DoctorTests(unittest.TestCase):
     def test_local_probe_has_what_ssh_gives(self):

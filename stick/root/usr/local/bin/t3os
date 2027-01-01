@@ -1288,7 +1288,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, min_tmp_age_s: float = CLEAN_
                         with contextlib.suppress(OSError):
                             st = pack.lstat()
                             k = (st.st_dev, st.st_ino)
-                            if stat.S_ISREG(st.st_mode) and k not in seen_inodes and now - st.st_mtime >= min_pack_age_s:
+                            if stat.S_ISREG(st.st_mode) and st.st_uid == uid and k not in seen_inodes and now - st.st_mtime >= min_pack_age_s:
                                 if not path_is_held(pack, held):
                                     seen_inodes.add(k)
                                     items.append(("git-tmp-pack", pack, st.st_size))
@@ -1296,7 +1296,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, min_tmp_age_s: float = CLEAN_
                         with contextlib.suppress(OSError):
                             st = lock.lstat()
                             k = (st.st_dev, st.st_ino)
-                            if stat.S_ISREG(st.st_mode) and k not in seen_inodes and now - st.st_mtime >= min_lock_age_s:
+                            if stat.S_ISREG(st.st_mode) and st.st_uid == uid and k not in seen_inodes and now - st.st_mtime >= min_lock_age_s:
                                 if not path_is_held(lock, held):
                                     seen_inodes.add(k)
                                     items.append(("git-lock", lock, st.st_size))
@@ -1310,7 +1310,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, min_tmp_age_s: float = CLEAN_
                             lock = gitdir / "index.lock"
                             st = lock.lstat()
                             k = (st.st_dev, st.st_ino)
-                            if stat.S_ISREG(st.st_mode) and k not in seen_inodes and now - st.st_mtime >= min_lock_age_s:
+                            if stat.S_ISREG(st.st_mode) and st.st_uid == uid and k not in seen_inodes and now - st.st_mtime >= min_lock_age_s:
                                 if not path_is_held(lock, held):
                                     seen_inodes.add(k)
                                     items.append(("git-lock", lock, st.st_size))
@@ -1382,8 +1382,8 @@ def clean(args: argparse.Namespace) -> None:
                     print(f"Skipped {path}: git started running")
                     skipped += 1
                     continue
-                if not stat.S_ISREG(st.st_mode):
-                    print(f"Skipped {path}: no longer a regular file")
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                    print(f"Skipped {path}: no longer an owned regular file")
                     skipped += 1
                     continue
                 min_age = CLEAN_MIN_PACK_AGE_S if kind == "git-tmp-pack" else CLEAN_MIN_LOCK_AGE_S

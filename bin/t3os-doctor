@@ -1130,7 +1130,8 @@ def screen_agent_shell(box: Box) -> Result:
             issues.append(f"Antigravity BASH_ENV drop-in missing ({AGENT_ENV_DROPIN})")
         if not any(source.search(line.partition("#")[0]) for line in read(AGENT_PROFILE_DROPIN).splitlines()):
             issues.append(f"Antigravity login-shell hook missing ({AGENT_PROFILE_DROPIN})")
-        if box.t3_env and f"BASH_ENV={AGENT_SHELL}" not in box.t3_env:
+        t3_bash_env = next((e.split("=", 1)[1] for e in box.t3_env if e.startswith("BASH_ENV=")), "")
+        if box.t3_env and not t3_bash_env:
             issues.append("T3 server does not inherit BASH_ENV yet (restart t3code.service)")
     label = "Claude, Codex and Antigravity hooks configured" if has_ag else "Claude and Codex hooks configured"
     return (WARN, "; ".join(issues)) if issues else (OK, label)

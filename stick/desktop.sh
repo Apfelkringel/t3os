@@ -322,6 +322,19 @@ else:
 t3_home = os.environ.get("T3CODE_HOME", "").strip()
 if not t3_home:
     try:
+        pid = subprocess.check_output(
+            ["systemctl", "--user", "show", "t3code.service", "-p", "MainPID", "--value"],
+            text=True, stderr=subprocess.DEVNULL, timeout=5,
+        ).strip()
+        if pid.isdigit() and int(pid) > 0:
+            for item in Path(f"/proc/{pid}/environ").read_bytes().decode("utf-8", "surrogateescape").split("\0"):
+                if item.startswith("T3CODE_HOME=") and item.split("=", 1)[1]:
+                    t3_home = item.split("=", 1)[1]
+                    break
+    except (OSError, subprocess.SubprocessError):
+        pass
+if not t3_home:
+    try:
         env_out = subprocess.check_output(
             ["systemctl", "--user", "show", "t3code.service", "-p", "Environment", "--value"],
             text=True, stderr=subprocess.DEVNULL, timeout=5,
