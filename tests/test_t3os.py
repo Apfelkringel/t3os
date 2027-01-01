@@ -1102,6 +1102,14 @@ class UpdateTests(CommandTests):
         old_chromium = tmp_dir / "org.chromium.Chromium.abc123"
         old_chromium.mkdir()
         os.utime(old_chromium, (old, old))
+        live_chromium = tmp_dir / "org.chromium.Chromium.live01"
+        live_chromium.mkdir()
+        live_c_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        live_c_sock.bind(str(live_chromium / "SingletonSocket"))
+        live_c_sock.listen(16)
+        self.addCleanup(live_c_sock.close)
+        os.utime(live_chromium / "SingletonSocket", (old, old))
+        os.utime(live_chromium, (old, old))
         dead_chrome = tmp_dir / "com.google.Chrome.dead01"
         dead_chrome.mkdir()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead_s:
@@ -1197,8 +1205,8 @@ class UpdateTests(CommandTests):
             self.assertFalse(old_node_cache.exists())
             self.assertFalse(stale_lock.exists())
             self.assertFalse(stale_pack.exists())
-            # Everything protected remains untouched (including live Chrome socket & fresh node compile cache).
-            for keep in (live_chrome, fresh_node_cache, pw_work, pw_file, fresh_pw, held_pw, link_target, sym, spaces, claude_tmp,
+            # Everything protected remains untouched (including live Chrome/Chromium sockets & fresh node compile cache).
+            for keep in (live_chrome, live_chromium, fresh_node_cache, pw_work, pw_file, fresh_pw, held_pw, link_target, sym, spaces, claude_tmp,
                          chat_hist / "session.jsonl", fresh_lock):
                 self.assertTrue(keep.exists() or keep.is_symlink(), keep)
 
@@ -1233,6 +1241,16 @@ class UpdateTests(CommandTests):
                 self.assertIn("Nothing to clean.", out)
                 self.assertTrue(race_lock.exists())
                 self.assertTrue(race_pack.exists())
+
+            # any_process_running detects npm install and node npm-cli.js invocations (while ignoring our own PID).
+            for ps_out, expected in (
+                ("999999 npm install\n", True),
+                ("999999 node /usr/lib/node_modules/npm/bin/npm-cli.js install\n", True),
+                ("999999 /usr/bin/env npx vite\n", True),
+                (f"{os.getpid()} npm install\n999999 python3 app.py\n", False),
+            ):
+                with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
+                    self.assertEqual(t3os.any_process_running(("npm", "npx")), expected, ps_out)
 
     def test_browser_start_status_url_and_stop(self):
         fake = self.tmp / "browserbin"
@@ -1299,6 +1317,13 @@ class UpdateTests(CommandTests):
             code, out = self.run_command("browser", "url")
             self.assertEqual(code, 1)
             self.assertIn("t3os browser start", out)
+
+        # Timeout waiting for systemctl --user enable --now returns a clean exit 1, not a traceback.
+        with mock.patch.object(t3os.shutil, "which", return_value="/usr/bin/systemctl"), \
+                mock.patch.object(t3os.subprocess, "run", side_effect=subprocess.TimeoutExpired(["systemctl"], 50)):
+            code, out = self.run_command("browser", "start")
+            self.assertEqual(code, 1)
+            self.assertIn("Timed out", out)
 
 
 class DoctorTests(unittest.TestCase):

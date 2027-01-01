@@ -1214,8 +1214,13 @@ def browser_cdp_version(timeout: float = 2.0) -> Optional[dict]:
 def browser_start(_: argparse.Namespace) -> None:
     if not shutil.which("systemctl"):
         raise Stop("`t3os browser` needs systemctl (Linux user services).")
-    proc = subprocess.run(["systemctl", "--user", "enable", "--now", BROWSER_UNIT],
-                          capture_output=True, text=True, timeout=30)
+    try:
+        proc = subprocess.run(["systemctl", "--user", "enable", "--now", BROWSER_UNIT],
+                              capture_output=True, text=True, timeout=50)
+    except subprocess.TimeoutExpired:
+        raise Stop(f"Timed out waiting for {BROWSER_UNIT} to start (check t3os-display and t3os-wm).")
+    except OSError as err:
+        raise Stop(f"Could not start {BROWSER_UNIT}: {err.strerror or err}")
     if proc.returncode != 0:
         raise Stop(proc.stderr.strip() or f"systemctl failed with exit {proc.returncode}")
     deadline = time.monotonic() + 15
@@ -1237,8 +1242,13 @@ def browser_start(_: argparse.Namespace) -> None:
 def browser_stop(_: argparse.Namespace) -> None:
     if not shutil.which("systemctl"):
         raise Stop("`t3os browser` needs systemctl (Linux user services).")
-    proc = subprocess.run(["systemctl", "--user", "stop", BROWSER_UNIT],
-                          capture_output=True, text=True, timeout=30)
+    try:
+        proc = subprocess.run(["systemctl", "--user", "stop", BROWSER_UNIT],
+                              capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise Stop(f"Timed out waiting for {BROWSER_UNIT} to stop.")
+    except OSError as err:
+        raise Stop(f"Could not stop {BROWSER_UNIT}: {err.strerror or err}")
     if proc.returncode != 0:
         raise Stop(proc.stderr.strip() or f"systemctl failed with exit {proc.returncode}")
     print("Stopped persistent agent browser (profile kept in ~/.local/share/t3os/browser).")
@@ -1323,14 +1333,33 @@ def path_size_and_latest_mtime(path: Path) -> Tuple[int, float]:
 
 
 def any_process_running(names: Tuple[str, ...]) -> bool:
+    """True when any other running process matches names by command or script argv."""
     try:
-        proc = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True, timeout=5)
-    except OSError:
+        proc = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
         return True
     if proc.returncode != 0:
         return True
+    self_pid = str(os.getpid())
     wanted = set(names)
-    return any(Path(line.strip()).name in wanted for line in proc.stdout.splitlines() if line.strip())
+    script_names = wanted | {f"{n}-cli.js" for n in wanted} | {f"{n}.js" for n in wanted} | {f"{n}.cjs" for n in wanted}
+    runners = {"node", "nodejs", "env", "bun"}
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split()
+        if len(parts) < 2 or parts[0] == self_pid:
+            continue
+        argv = parts[1:]
+        first = Path(argv[0]).name
+        if first in wanted:
+            return True
+        if first in runners:
+            for tok in argv[1:]:
+                if tok.startswith("-") or (first == "env" and "=" in tok):
+                    continue
+                if Path(tok).name in script_names:
+                    return True
+                break
+    return False
 
 
 def git_is_running() -> bool:
@@ -1355,29 +1384,40 @@ def live_unix_sockets() -> Optional[set]:
 
 
 def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> bool:
-    """True when folder contains a live (or unverifiable) Chrome SingletonSocket."""
-    sock = folder / "SingletonSocket"
-    try:
-        st = sock.lstat()
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    if not stat.S_ISSOCK(st.st_mode):
-        return False
+    """True when folder contains any live (or unverifiable) Unix domain socket."""
     if live_sockets is None:
         live_sockets = live_unix_sockets()
-    if live_sockets is not None:
-        return str(sock) in live_sockets
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(0.2)
-            conn.connect(str(sock))
+    prefix = str(folder).rstrip("/") + "/"
+    if live_sockets is not None and any(p.startswith(prefix) or p == str(folder) for p in live_sockets):
         return True
-    except OSError as err:
-        return err.errno not in (errno.ECONNREFUSED, errno.ENOENT)
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return True
+                if entry.name == "SingletonSocket" and stat.S_ISLNK(st.st_mode):
+                    return True
+                if not stat.S_ISSOCK(st.st_mode):
+                    continue
+                if live_sockets is not None:
+                    if entry.path in live_sockets:
+                        return True
+                    continue
+                try:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                        conn.settimeout(0.2)
+                        conn.connect(entry.path)
+                    return True
+                except OSError as err:
+                    if err.errno not in (errno.ECONNREFUSED, errno.ENOENT):
+                        return True
+    except OSError:
+        return True
+    return False
 
 
 def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = None,
@@ -1403,7 +1443,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                     continue
                 if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
                     continue
-                if entry.name.startswith("com.google.Chrome.") and dir_has_live_socket(target, live_sockets):
+                if dir_has_live_socket(target, live_sockets):
                     continue
                 size, latest = path_size_and_latest_mtime(target)
                 if now - latest < min_tmp_age_s or path_is_held(target, held):
@@ -1538,8 +1578,8 @@ def clean(args: argparse.Namespace) -> None:
                     print(f"Skipped {path}: no longer an owned directory")
                     skipped += 1
                     continue
-                if kind == "tmp" and path.name.startswith("com.google.Chrome.") and dir_has_live_socket(path):
-                    print(f"Skipped {path}: live Chrome socket")
+                if kind == "tmp" and dir_has_live_socket(path):
+                    print(f"Skipped {path}: live Unix socket")
                     skipped += 1
                     continue
                 min_age = CLEAN_MIN_NODE_CACHE_AGE_S if kind == "node-cache" else CLEAN_MIN_TMP_AGE_S
@@ -1577,6 +1617,9 @@ def clean(args: argparse.Namespace) -> None:
         except OSError as error:
             failed.append(f"{path}: {error.strerror or error}")
     for cmd in cache_cmds:
+        if cmd[0] == "npm" and any_process_running(("npm", "npx")):
+            print("Skipped npm cache clean: npm or npx started running")
+            continue
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         if proc.returncode != 0:
             failed.append(f"{' '.join(cmd)}: {proc.stderr.strip() or f'exit {proc.returncode}'}")
