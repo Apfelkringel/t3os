@@ -29,8 +29,9 @@ If it equals OLD, check for unfinished updates before you stop.
   [Maintaining the fork](README.md#maintaining-the-fork). Continue only once
   the tested edition includes the latest release and OLD.
 - **Read.** In `CHANGELOG.md`, read each release after the one on this PC, oldest first.
-  Then read `git diff OLD NEW -- stick bin`. For each unfinished update, read
-  `git diff TRIED NEW -- stick bin` too. TRIED is the `target.commit` of its start.
+  Two builds of the fork can have the same release number. Always read
+  `git diff OLD NEW -- stick bin docs README.md UPDATING.md`. Compare each unfinished
+  update too, using the `target.commit` of its start (TRIED) in place of OLD.
 
 ## 2. Compare each changed file
 
@@ -51,9 +52,12 @@ If somebody changed it after that, use TRIED as OLD for it.
 A service or timer that somebody turned off is also a local change. Leave it off. Do not
 touch files that are in none of these diffs.
 
-Outside `stick/root`, only `bin/t3os-doctor` (`/usr/local/bin/t3os-doctor`) and
-`stick/install-linux-user.sh` (`/usr/local/share/t3os/`) are on the PC. The other scripts
-run once, at the install. They matter only when the release notes say so.
+Outside `stick/root`, compare `bin/t3os-doctor` (`/usr/local/bin/t3os-doctor`) and
+`stick/install-linux-user.sh` (`/usr/local/share/t3os/`). The fork also reads its
+installed guide even when online. Under `/usr/local/share/t3os/guide/`, compare
+`docs/guide.txt` and the files it names, keeping their paths and dropping any
+`#section`. For the guide's `VERSION`, use `git archive NEW VERSION | tar -xOf - VERSION`
+so it has the commit of the build. Substitute OLD to compare the previous copy.
 
 **If OLD is unknown,** or Git does not have it, find out what each file is. Run
 `git hash-object <file>`, then `git log --all --find-object=<hash>`. A file that Git
@@ -80,18 +84,38 @@ If `/var/lib/t3os/history.jsonl` is missing, start it with this line, as root wi
    `/var/lib/t3os/backup/<OLD>-to-<NEW>.tar.gz`, and list the files that you will add
    next to it. If that backup exists, an interrupted update made it. Do not overwrite
    it.
-4. Do each item in the release notes. Skip an item when its "Only when" is not true.
+4. Follow the release notes and [changes in the fork](#changes-in-the-fork) below.
+   Use the fork's restart and check instructions where they differ. Skip an item
+   when its "Only when" is not true.
 5. Install the files as `root:root`, mode 755 if Git says so, else 644. Your umask can
    make them private, so set the mode yourself. Then run `sync`. A power cut in the next
    30 seconds can leave new files empty without it.
 6. Reload what you changed: `sudo systemctl daemon-reload`,
    `systemctl --user daemon-reload`. Restart only what the notes name.
 
+### Changes in the fork
+
+Apply these steps only for files that changed. Include the files below in your backup.
+
 If `AGENTS.md` or `t3os-desktop-setup` changed, run `sudo t3os-desktop-setup`. Codex
 gets the notes for agents only that way. Save `/etc/codex/requirements.toml`,
-`/etc/codex/managed_config.toml` and `/etc/xdg/t3os/openbox-rc.xml` first. Restore local
-changes afterwards. Leave the t3os notes in `requirements.toml` so Codex also sees the
-user's own instructions.
+`/etc/codex/managed_config.toml` and `/etc/xdg/t3os/openbox-rc.xml` first. Keep local
+changes. Check the notes in `additional_developer_instructions` in `requirements.toml`
+even if older release notes say to look in `managed_config.toml`.
+
+- **Codex screen.** If the diff of `stick/desktop.sh` adds `T3OS_DISPLAY`, check
+  `[mcp_servers.desktop]` in `~/.codex/config.toml`. Copying files skips this step.
+  Only for `/usr/bin/python3` running `/usr/local/lib/t3os/desktop_mcp.py` (with or
+  without `-u`), add `"T3OS_DISPLAY"` to `env_vars` if missing. Keep the other entries.
+  New Codex sessions pick it up.
+- **Screen service.** When `/usr/local/bin/t3os-space` changed and the service is active,
+  use `t3os-space when-idle systemctl --user restart t3os-spaced` for the restart.
+  If a screen is in use, the old service cannot reserve a restart or the command fails,
+  put the restart under `pending`. Never force it.
+- **Kernel packages.** After changing the t3os kernel source or pins, run
+  `sudo apt-get update` and `apt-get -s --no-remove dist-upgrade`. For a PC using the
+  NVIDIA modules in the setup guide, check that a new kernel gets matching modules
+  for the same driver. Leave the upgrade pending if it would drop the driver.
 
 **Never do these:**
 
@@ -107,8 +131,10 @@ user's own instructions.
 
 ## 4. Check
 
-Do the "Check" of each item. Run `t3os doctor` again. If something is worse than
-before, repair it, or put the file back from the backup.
+Do the "Check" of each item. Check that `t3os guide catches` reads the new guide.
+Run `t3os doctor` again. Until you record the result, `manifest.version` warns about
+an unfinished update. Expect that warning only for the update you just started.
+If anything else got worse, repair it or put the file back from the backup.
 
 ## 5. Record
 
@@ -130,6 +156,9 @@ JSON
 to change. `doctor` lists the checks that got worse. If anything is unfinished, run
 `t3os update stopped "<what is done, what is left, and why>"` instead. The next agent
 continues from there. Write `~` for the home folder, and no names or addresses.
+
+After `done`, check that `t3os update` shows NEW as the installed commit and that the
+unfinished update warning has cleared in `t3os doctor`.
 
 Then tell the user in a few lines: the new version, what you kept, what you skipped and
 why, and what waits for them.
