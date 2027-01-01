@@ -185,6 +185,23 @@ box 'systemctl --user is-active t3os-update-agents.timer && systemctl --user is-
 curl -fsS -m 10 --retry 5 --retry-all-errors "http://127.0.0.1:$t3_port/api/auth/session" | grep -o '"authenticated":false' ||
   fail "T3 Code does not accept other devices, or lets them in without a pairing code"
 
+echo "== agent memory"
+box 'systemd-run --user --scope --quiet --property=Delegate=yes --property=OOMPolicy=continue \
+  --slice=app-t3code-agents-123456789abc.slice --unit=t3code-check-12345678.scope python3 -' <<'PY' || fail "wrong agent memory limits"
+from pathlib import Path
+
+scope = Path("/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().split("::")[1])
+ram = int(Path("/proc/meminfo").read_text().split()[1]) * 1024
+def limits(group):
+    return tuple(int((group / name).read_text()) for name in ("memory.max", "memory.swap.max"))
+
+memory, swap = limits(scope)
+total, all_swap = limits(scope.parent)
+print("Memory and swap per scope:", memory, swap, "per server:", total, all_swap)
+assert 0 < 2 * memory < total < ram // 2
+assert 0 < swap < all_swap
+PY
+
 echo "== storage"
 box 'findmnt -R -o TARGET,SOURCE,FSTYPE /home; df -h / /home ~/.t3/userdata'
 # Repos, caches and worktrees share files. T3 Code's database has its own

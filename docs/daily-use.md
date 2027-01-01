@@ -193,9 +193,16 @@ the same spaces at the start of each line. Then run
 **The disk gets full.** Agents keep large files in `~/.cache`, and nothing deletes
 them. `ssh t3os 'du -sh ~/.cache/* | sort -h | tail'` shows the largest folders.
 
-**The memory gets full.** T3 Code limits its agents, but the kernel can still stop T3
-Code itself. To protect it, run `ssh t3os t3 service protect --yes` and then
-`ssh t3os t3 service restart`.
+**The memory gets full.** The fork gives each T3 Code agent scope up to 22% of
+RAM and 4 GiB of swap. Several threads can share a scope. Two full scopes leave
+room for other commands under the server's 48% limit. That limit and 8 GiB of
+swap cover the agents in the server's own slice. They keep a group of busy
+agents below the threshold where T3 Code can slow down every agent at once,
+which can be as low as half the RAM.
+
+A large build can hit a limit even with memory free. Use fewer workers, for
+example `make -j2`. To protect T3 Code itself, run `ssh t3os t3 service protect --yes`
+and then `ssh t3os t3 service restart` when nobody is using it.
 
 **No agent can open a screen.** This closes the open agent screens and starts the
 service again:

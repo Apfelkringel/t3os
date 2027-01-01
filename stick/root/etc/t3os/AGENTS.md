@@ -13,7 +13,7 @@
 - Check space with `df -h / ~ ~/.t3/userdata`. T3 Code data can fill its own volume. Keep large builds in the worktree. Use `cp --reflink=auto` for copies on the same file system.
 - To run Python on another box, send it on stdin: `ssh host 'python3 -' < script.py`. In a shell, a stray `import` line starts a screenshot tool that can block the screen.
 - Before a large build, check `nproc`, `free -h` and `cat /proc/pressure/{cpu,memory}`. Other agents share this host.
-- A job can run out of memory while the host still has free RAM. In a systemd user scope, run `systemctl --user show "$(basename "$(cut -d: -f3 /proc/self/cgroup)")" -p MemoryCurrent -p EffectiveMemoryHigh -p EffectiveMemoryMax`. The values are in bytes. Parent limits can be shared with other jobs.
+- A job can run out of memory while the host still has free RAM. In a systemd user scope, run `systemctl --user show "$(basename "$(cut -d: -f3 /proc/self/cgroup)")" -p MemoryCurrent -p EffectiveMemoryHigh -p EffectiveMemoryMax -p MemorySwapCurrent -p MemorySwapMax`. The values are in bytes. Several threads can share one scope and its limits.
 - If memory is tight, run one build at a time with fewer workers, such as `make -j2` or `cargo build -j2`. After a memory kill, reduce concurrency before you retry.
 - After a browser timeout, inspect the page before you repeat a click. The first action may have succeeded.
 - A port that you open is reachable from the local network and the tailnet, not from the internet. To open it to the internet, ask your user first, add it to `public_tcp` in `/etc/t3os/firewall.nft`, and run `sudo systemctl reload t3os-firewall`.
