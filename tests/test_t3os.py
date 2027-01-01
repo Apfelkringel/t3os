@@ -1270,6 +1270,7 @@ class UpdateTests(CommandTests):
         (fake / "systemctl").chmod(0o755)
         (fake / "ss").write_text(
             '#!/bin/sh\n'
+            'if [ -n "${SS_RAW:-}" ]; then printf "%b" "$SS_RAW"; exit 0; fi\n'
             'printf \'LISTEN 0 5 127.0.0.1:%s 0.0.0.0:* users:(("chrome",pid=%s,fd=10))\\n\' "$CDP_PORT" "${SS_PID:-4242}"\n'
         )
         (fake / "ss").chmod(0o755)
@@ -1346,12 +1347,35 @@ class UpdateTests(CommandTests):
             code, out = self.run_command("browser", "url")
             self.assertEqual(code, 1)
 
-            # If a foreign process owns the port even while the service is active, start fails cleanly.
+            # If a foreign process owns 127.0.0.1 even while t3os-browser listens on ::1, fail closed.
             state_file.write_text("1\n")
-            os.environ["SS_PID"] = "9999"
+            os.environ["SS_RAW"] = (
+                f'LISTEN 0 5 [::1]:{port} [::]:* users:(("chrome",pid=4242,fd=10))\\n'
+                f'LISTEN 0 5 127.0.0.1:{port} 0.0.0.0:* users:(("chrome",pid=9999,fd=11))\\n'
+            )
             code, out = self.run_command("browser", "start")
             self.assertEqual(code, 1)
             self.assertIn("held by another process", out)
+            code, out = self.run_command("browser", "status")
+            self.assertEqual(code, 0, out)
+            self.assertIn("stopped", out)
+            code, out = self.run_command("browser", "url")
+            self.assertEqual(code, 1)
+            os.environ.pop("SS_RAW", None)
+
+            # Without ss or without systemctl, status/url/start fail closed instead of trusting a foreign port.
+            for missing in ("ss", "systemctl"):
+                with self.subTest(missing=missing), mock.patch.object(
+                    t3os.shutil, "which",
+                    side_effect=lambda name, m=missing: None if name == m else str(fake / name),
+                ):
+                    code, out = self.run_command("browser", "status")
+                    self.assertEqual(code, 0, out)
+                    self.assertIn("unknown", out)
+                    code, out = self.run_command("browser", "url")
+                    self.assertEqual(code, 1)
+                    code, out = self.run_command("browser", "start")
+                    self.assertEqual(code, 1)
 
         # When CDP is stopped completely, status reports stopped and url exits 1.
         srv.shutdown()
@@ -1367,7 +1391,7 @@ class UpdateTests(CommandTests):
             self.assertIn("t3os browser start", out)
 
         # Timeout waiting for systemctl --user enable --now returns a clean exit 1, not a traceback.
-        with mock.patch.object(t3os.shutil, "which", return_value="/usr/bin/systemctl"), \
+        with mock.patch.object(t3os.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n in ("systemctl", "ss") else None), \
                 mock.patch.object(t3os, "browser_service_active", return_value=False), \
                 mock.patch.object(t3os, "browser_cdp_version", return_value=None), \
                 mock.patch.object(t3os.subprocess, "run", side_effect=subprocess.TimeoutExpired(["systemctl"], 50)):

@@ -1224,10 +1224,12 @@ def browser_service_active() -> bool:
 
 
 def browser_service_owns_cdp() -> Tuple[bool, str]:
-    """Verify t3os-browser.service is active and owns the loopback listener on the CDP port."""
+    """Fail-closed check that t3os-browser.service is active and owns IPv4 127.0.0.1:<port>."""
+    port = browser_port()
+    if not shutil.which("systemctl") or not shutil.which("ss"):
+        return False, f"cannot verify {BROWSER_UNIT} ownership of 127.0.0.1:{port} without systemctl and ss"
     if not browser_service_active():
         return False, f"{BROWSER_UNIT} is not active"
-    port = browser_port()
     try:
         main_pid = subprocess.run(
             ["systemctl", "--user", "show", BROWSER_UNIT, "-p", "MainPID", "--value"],
@@ -1235,41 +1237,53 @@ def browser_service_owns_cdp() -> Tuple[bool, str]:
         ).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         main_pid = ""
-    if not shutil.which("ss"):
-        return bool(main_pid and main_pid != "0"), f"cannot verify port {port} owner without ss"
     try:
         proc = subprocess.run(["ss", "-ltnpH", f"sport = :{port}"], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
-        return False, f"could not inspect listener on port {port}"
+        return False, f"could not inspect listener on 127.0.0.1:{port}"
     if proc.returncode != 0:
-        return False, f"ss failed inspecting port {port}"
-    listeners = 0
+        return False, f"ss failed inspecting 127.0.0.1:{port}"
+
+    def pid_belongs(pid: str) -> bool:
+        if main_pid and main_pid != "0" and pid == main_pid:
+            return True
+        try:
+            cgroup = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        return any(line.strip().rsplit("/", 1)[-1] == BROWSER_UNIT for line in cgroup.splitlines() if line.strip())
+
+    owned_ipv4 = False
+    foreign_ipv4 = False
     foreign_pids: List[str] = []
     for line in proc.stdout.splitlines():
         fields = line.split()
         if len(fields) < 4:
             continue
-        listeners += 1
+        raw_host, sep, listen_port = fields[3].rpartition(":")
+        if not sep or listen_port != str(port):
+            continue
+        host = raw_host.split("%", 1)[0].strip("[]")
+        # BROWSER_CDP_URL connects to IPv4 127.0.0.1:<port>; ignore pure IPv6 ::1 listeners.
+        if host not in ("127.0.0.1", "0.0.0.0", "*", "::", "::ffff:127.0.0.1", "::ffff:0.0.0.0"):
+            continue
         pids = re.findall(r"pid=(\d+)", line)
-        for pid in pids:
-            if main_pid and pid == main_pid:
-                return True, ""
-            try:
-                cgroup = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                cgroup = ""
-            if BROWSER_UNIT in cgroup:
-                return True, ""
-            foreign_pids.append(pid)
-    if listeners == 0:
-        return False, f"no listener on port {port} yet"
-    who = f" (pid={','.join(foreign_pids)})" if foreign_pids else ""
-    return False, f"port {port} is held by another process{who}"
+        if pids and all(pid_belongs(pid) for pid in pids) and host in ("127.0.0.1", "::ffff:127.0.0.1"):
+            owned_ipv4 = True
+        else:
+            foreign_ipv4 = True
+            foreign_pids.extend(p for p in pids if not pid_belongs(p))
+    if foreign_ipv4:
+        who = f" (pid={','.join(foreign_pids)})" if foreign_pids else ""
+        return False, f"127.0.0.1:{port} is held by another process{who}"
+    if owned_ipv4:
+        return True, ""
+    return False, f"no {BROWSER_UNIT} listener on 127.0.0.1:{port} yet"
 
 
 def browser_start(_: argparse.Namespace) -> None:
-    if not shutil.which("systemctl"):
-        raise Stop("`t3os browser` needs systemctl (Linux user services).")
+    if not shutil.which("systemctl") or not shutil.which("ss"):
+        raise Stop("`t3os browser` needs systemctl and ss (Linux user services).")
     if not browser_service_active() and browser_cdp_version(timeout=1.0):
         raise Stop(f"Port {browser_port()} is already used by another browser (not {BROWSER_UNIT}).")
     try:
@@ -1322,14 +1336,15 @@ def browser_stop(_: argparse.Namespace) -> None:
 
 
 def browser_status(_: argparse.Namespace) -> None:
-    if shutil.which("systemctl"):
-        owned, reason = browser_service_owns_cdp()
-        if not owned:
-            if browser_cdp_version(timeout=1.0):
-                print(f"stopped (port {browser_port()} is used by another process, not {BROWSER_UNIT})")
-            else:
-                print("stopped")
-            return
+    owned, reason = browser_service_owns_cdp()
+    if not owned:
+        if "without systemctl and ss" in reason:
+            print(f"unknown ({reason})")
+        elif browser_cdp_version(timeout=1.0):
+            print(f"stopped (127.0.0.1:{browser_port()} is used by another process, not {BROWSER_UNIT})")
+        else:
+            print("stopped")
+        return
     info_data = browser_cdp_version(timeout=2.0)
     if not info_data:
         print("stopped")
@@ -1346,10 +1361,9 @@ def browser_status(_: argparse.Namespace) -> None:
 
 
 def browser_url(_: argparse.Namespace) -> None:
-    if shutil.which("systemctl"):
-        owned, reason = browser_service_owns_cdp()
-        if not owned:
-            raise Stop(f"Persistent agent browser is not running ({reason}). Start it with: t3os browser start")
+    owned, reason = browser_service_owns_cdp()
+    if not owned:
+        raise Stop(f"Persistent agent browser is not running ({reason}). Start it with: t3os browser start")
     if not browser_cdp_version(timeout=2.0):
         raise Stop("Persistent agent browser is not running. Start it with: t3os browser start")
     print(BROWSER_CDP_URL)
