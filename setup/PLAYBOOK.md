@@ -59,11 +59,14 @@ If the user wants to update an existing box, stop here and follow
 [Updates](../docs/daily-use.md#updates). A reinstall erases the disk.
 An agent on the box does that update.
 
+If the user asked for this fork and `~/t3os` already exists without
+`~/t3os/bin/fork-sync` (for example from an official release), rename `~/t3os`
+first, clone the fork's `edition` branch into `~/t3os`, and move only
+`stick/.cache/ubuntu-*.iso` into the new `stick/.cache/` if present.
+
 If `~/t3os/bin/fork-sync` exists, this is a fork. Check that `~/t3os` is a clean
 Git clone on the `edition` branch (run `git -C ~/t3os pull --ff-only` if it was
-cloned earlier; if `~/t3os` already existed from an official release without
-`bin/fork-sync`, rename it first and move only `stick/.cache/ubuntu-*.iso` into
-the new clone). Then run `~/t3os/bin/fork-sync` and keep this checkout. If it
+cloned earlier), then run `~/t3os/bin/fork-sync` and keep this checkout. If it
 prepares a release or cannot verify the current one, stop before building and
 follow [Maintaining the fork](../README.md#maintaining-the-fork). If the fork
 is current, continue at step 2.

@@ -36,9 +36,12 @@ class SiteTests(unittest.TestCase):
         link = html.unescape(re.search(r'<a class="open" href="([^"]+)"', PAGE).group(1))
         self.assertEqual(link.split("?")[0], "https://app.t3.codes/new")
         self.assertEqual(parse_qs(urlsplit(link).query), {"prompt": [prompt]})
+        self.assertNotIn("https://t3os.dev/", PAGE)
+        before_open = PAGE.split('<a class="open"', 1)[0]
+        self.assertIn("Unofficial fork (Apfelkringel/t3os", before_open)
 
     def test_a_failed_download_can_be_tried_again(self):
-        self.assertIn(f"\n{DOWNLOAD}\n", (ROOT / "docs/setup-by-hand.md").read_text())
+        self.assertIn(f"\n{DOWNLOAD} && cd ~/t3os\n", (ROOT / "docs/setup-by-hand.md").read_text())
         for shell in filter(shutil.which, ("bash", "zsh", "fish")):
             for bad in ("exit 128", "mkdir -p \"$5\"; exit 128", "exit 0"):
                 with self.subTest(shell=shell, bad=bad), tempfile.TemporaryDirectory(prefix="t3os's test ") as tmp:

@@ -19,8 +19,7 @@ First install the tools that you need:
 Then get this fork (`edition` branch; for the official release see [pingdotgg/t3os](https://github.com/pingdotgg/t3os)):
 
 ```sh
-sh -c 'test ! -e "$HOME/t3os" && d=$(mktemp -d "$HOME/.t3os.XXXXXX") && (git clone --branch edition https://github.com/Apfelkringel/t3os.git "$d/t3os" && test ! -e "$HOME/t3os" && mv "$d/t3os" "$HOME/t3os"; rc=$?; rm -rf -- "$d"; exit "$rc")'
-cd ~/t3os
+sh -c 'test ! -e "$HOME/t3os" && d=$(mktemp -d "$HOME/.t3os.XXXXXX") && (git clone --branch edition https://github.com/Apfelkringel/t3os.git "$d/t3os" && test ! -e "$HOME/t3os" && mv "$d/t3os" "$HOME/t3os"; rc=$?; rm -rf -- "$d"; exit "$rc")' && cd ~/t3os
 ```
 
 If you have an old `~/t3os` folder, rename it first. Old files must not get into the
