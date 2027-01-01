@@ -38,25 +38,89 @@ sed -e 's|<name>Clearlooks</name>|<name>t3os</name>|' -e 's|<titleLayout>.*</tit
   /etc/xdg/openbox/rc.xml >/etc/xdg/t3os/openbox-rc.xml
 # Dark apps, see 90_t3os.gschema.override and /etc/gtk-3.0/settings.ini.
 "$(command -v glib-compile-schemas || ls /usr/lib/*/glib-2.0/glib-compile-schemas)" /usr/share/glib-2.0/schemas
-# Claude Code loads the manifest as managed memory. Codex has no file for
-# that, so its managed config gets a copy, with the same shell hook as
-# /etc/claude-code/managed-settings.json (and no shell snapshot, which would
-# undo the hook). Run this again after editing it.
+# Claude Code loads the manifest as managed memory. Codex adds the notes from
+# requirements.toml to the user's own instructions. A developer_instructions
+# entry in managed_config.toml would replace the user's instructions.
 mkdir -p /etc/claude-code /etc/codex
 ln -sfn /etc/t3os/AGENTS.md /etc/claude-code/CLAUDE.md
 python3 - <<'PY'
-import json
+import json, os, tempfile
+from pathlib import Path
+
 manifest = open("/etc/t3os/AGENTS.md", encoding="utf-8").read()
 # TOML rejects a raw DEL, the one control character ensure_ascii=False leaves as-is.
 instructions = json.dumps(manifest, ensure_ascii=False).replace("\x7f", "\\u007f")
-open("/etc/codex/managed_config.toml", "w", encoding="utf-8").write(
-    "# Written by t3os-desktop-setup from /etc/t3os/AGENTS.md. Applies to every\n"
-    "# Codex session on this box, on top of ~/.codex/config.toml.\n"
-    f"developer_instructions = {instructions}\n\n"
-    "# A snapshot can restore the initial DISPLAY after BASH_ENV runs.\n"
-    "[features]\nshell_snapshot = false\n\n"
-    "[shell_environment_policy.set]\n"
-    'BASH_ENV = "/usr/local/lib/t3os/agent-shell.sh"\nT3OS_AGENT = "codex"\n')
+
+def read(path):
+    if path.is_symlink():
+        raise SystemExit(f"{path} is a link. Check the Codex settings before running setup.")
+    return path.read_bytes() if path.exists() else None
+
+def write(path, old, data):
+    if data == old:
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        try:
+            tmp.write(data)
+            tmp.flush()
+            if old is not None:
+                info = path.stat()
+                os.fchown(tmp.fileno(), info.st_uid, info.st_gid)
+            os.fchmod(tmp.fileno(), info.st_mode & 0o777 if old is not None else 0o644)
+            os.fsync(tmp.fileno())
+            if read(path) != old:
+                raise SystemExit(f"{path} changed during setup. Run setup again.")
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+managed = Path("/etc/codex/managed_config.toml")
+hooks = read(managed)
+header = b"# Written by t3os-desktop-setup. Agent notes are in requirements.toml.\n"
+shell = (b"# A snapshot can restore the initial DISPLAY after BASH_ENV runs.\n"
+         b"[features]\nshell_snapshot = false\n\n"
+         b"[shell_environment_policy.set]\n"
+         b'BASH_ENV = "/usr/local/lib/t3os/agent-shell.sh"\n')
+agent = b'T3OS_AGENT = "codex"\n'
+config = header + shell + agent
+legacy = (b"# Written by t3os-desktop-setup from /etc/t3os/AGENTS.md. Applies to every\n"
+          b"# Codex session on this box, on top of ~/.codex/config.toml.\n"
+          b"developer_instructions = ")
+if hooks and hooks != config:
+    # Replace only the generated part. The earliest versions did not set T3OS_AGENT.
+    import tomllib
+    try:
+        if hooks.startswith(legacy):
+            notes, _, tail = hooks[len(legacy):].partition(b"\n\n")
+            if not isinstance(json.loads(notes), str) or not tail.startswith(shell):
+                raise ValueError("the old shell settings have changed")
+            config += tail[len(shell):].removeprefix(agent)
+        elif hooks.startswith(config):
+            config = hooks
+        else:
+            raise ValueError("local shell settings")
+        tomllib.loads(config.decode())
+    except ValueError as error:
+        raise SystemExit(f"Check {managed} before running setup. {error}")
+
+requirements = Path("/etc/codex/requirements.toml")
+old = read(requirements)
+rest = old or b""
+key = "additional_developer_instructions"
+marker = " # t3os-desktop-setup"
+first, _, tail = rest.partition(b"\n")
+newline = b"\r\n" if first.endswith(b"\r") else b"\n"
+if first.startswith(f"{key} = ".encode()) and first.removesuffix(b"\r").endswith(marker.encode()):
+    rest = tail
+if rest:
+    import tomllib
+    try:
+        if key in tomllib.loads(rest.decode()):
+            raise SystemExit(f"{requirements} already sets {key}. Check it before running setup.")
+    except ValueError as error:
+        raise SystemExit(f"Cannot read {requirements}. {error}")
+write(requirements, old, f"{key} = {instructions}{marker}".encode() + newline + rest)
+write(managed, hooks, config)
 PY
 # Only the window manager and panel need the shared display. Remove the
 # defaults from earlier T3OS installs. Leave custom displays alone.

@@ -237,7 +237,62 @@ systemctl() {
                 self.assertEqual({link.name for link in wants.iterdir()}, enabled)
                 if off == units[2:]:
                     self.assertEqual(os.readlink(user / units[-1]), "/dev/null")
-                self.assertIn("notes \U0001F6A8", (root / "etc/codex/managed_config.toml").read_text(encoding="utf-8"))
+                self.assertIn("notes \U0001F6A8", (root / "etc/codex/requirements.toml").read_text(encoding="utf-8"))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "needs tomllib, which the PC has")
+    def test_codex_adds_the_manifest_without_overriding_personal_instructions(self):
+        import tomllib
+        setup = (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text()
+        writer = setup.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0].replace('"/etc/', '"./etc/')
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp, "etc/codex")
+            config.mkdir(parents=True)
+            notes = Path(tmp, "etc/t3os/AGENTS.md")
+            notes.parent.mkdir()
+            managed = config / "managed_config.toml"
+            requirements = config / "requirements.toml"
+            other = b'# local settings\r\nallowed_approval_policies = ["on-request"]\r\n[features]\r\n'
+            requirements.write_bytes(other)
+            requirements.chmod(0o640)
+            previous = ('# Written by t3os-desktop-setup from /etc/t3os/AGENTS.md. Applies to every\n'
+                        '# Codex session on this box, on top of ~/.codex/config.toml.\n'
+                        'developer_instructions = "old notes"\n\n'
+                        '# A snapshot can restore the initial DISPLAY after BASH_ENV runs.\n'
+                        '[features]\nshell_snapshot = false\n\n[shell_environment_policy.set]\n'
+                        'BASH_ENV = "/usr/local/lib/t3os/agent-shell.sh"\nT3OS_AGENT = "codex"\n'
+                        'KEEP = "local" # added after setup\n')
+            managed.write_text(previous)
+            for text in ('notes "one" 🙂\n', "new\x7fnotes\n", "new\x7fnotes\n"):
+                notes.write_text(text, encoding="utf-8")
+                subprocess.run([sys.executable, "-c", writer], cwd=tmp, check=True)
+                self.assertTrue(requirements.read_bytes().endswith(other))
+                self.assertEqual(requirements.stat().st_mode & 0o777, 0o640)
+                data = tomllib.loads(requirements.read_text(encoding="utf-8"))
+                self.assertEqual(data.pop("additional_developer_instructions"), text)
+                self.assertEqual(data, tomllib.loads(other.decode()))
+                hooks = tomllib.loads(managed.read_text())
+                self.assertNotIn("developer_instructions", hooks)
+                self.assertFalse(hooks["features"]["shell_snapshot"])
+                self.assertEqual(hooks["shell_environment_policy"]["set"]["T3OS_AGENT"], "codex")
+                self.assertEqual(hooks["shell_environment_policy"]["set"]["KEEP"], "local")
+                self.assertIn("# added after setup", managed.read_text())
+                self.assertNotIn(b"\n", requirements.read_bytes().replace(b"\r\n", b""))
+
+            for existing in ('additional_developer_instructions = "local"\n', 'invalid = "'):
+                requirements.write_text(existing)
+                managed.write_text(previous)
+                done = subprocess.run([sys.executable, "-c", writer], cwd=tmp, capture_output=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(requirements.read_text(), existing)
+                self.assertEqual(managed.read_text(), previous)
+
+            requirements.write_bytes(other)
+            for local in ('developer_instructions = "local"\n', previous.replace("shell_snapshot = false", "shell_snapshot = true")):
+                managed.write_text(local)
+                done = subprocess.run([sys.executable, "-c", writer], cwd=tmp, capture_output=True)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertEqual(managed.read_text(), local)
+                self.assertEqual(requirements.read_bytes(), other)
 
     def test_chrome_has_the_memory_limit_of_its_screen(self):
         # Chrome moves itself into app-com.google.Chrome-<pid>.scope, outside t3os-space-N.slice.

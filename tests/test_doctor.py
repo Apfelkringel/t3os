@@ -840,6 +840,10 @@ class ParserTests(unittest.TestCase):
             files[doctor.CODEX_MANAGED] = "# Managed\n" + setting + "\n[features]\nshell_snapshot = false\n"
             self.assertEqual(doctor.manifest_linked(box)[0], doctor.OK)
             files[doctor.CODEX_MANAGED] = ""
+            for value, expected in (("additional_" + setting, doctor.OK),
+                                    ('additional_developer_instructions = "old"', doctor.WARN)):
+                files[Path("/etc/codex/requirements.toml")] = value
+                self.assertEqual(doctor.manifest_linked(box)[0], expected)
             files[box.home / ".codex/AGENTS.md"] = f"An old file was {doctor.MANIFEST}"
             self.assertEqual(doctor.manifest_linked(box)[0], doctor.WARN)
             files[box.home / ".codex/AGENTS.md"] = str(doctor.MANIFEST)
