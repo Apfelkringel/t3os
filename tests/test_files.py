@@ -7,6 +7,7 @@ import os
 import pwd
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -156,6 +157,29 @@ class FileTests(unittest.TestCase):
                 subprocess.run(["systemd-tmpfiles", f"--root={tmp}", "--create", "--remove", *boot,
                                 ROOT / "etc/tmpfiles.d/t3os-spaces.conf"], check=True)
                 self.assertEqual(folder.exists(), stays)
+
+    @unittest.skipUnless(shutil.which("systemd-tmpfiles"), "needs systemd")
+    def test_chrome_can_still_hand_links_to_a_running_browser_after_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+            rules = Path(tmp, "tmp.conf")
+            rules.write_text("d /tmp - - - 0\n")
+            folder = Path(tmp, "tmp/com.google.Chrome.bPC7tw")
+            folder.mkdir(parents=True)
+            listener.bind(str(folder / "SingletonSocket"))
+            listener.listen()
+            cookie = folder / "SingletonCookie"
+            cookie.symlink_to("placeholder")
+            (folder / "other").touch()
+            unrelated = folder.parent / "other/SingletonCookie"
+            unrelated.parent.mkdir()
+            unrelated.symlink_to("placeholder")
+            for action, keep in ((["--clean"], True), (["--remove"], True), (["--remove", "--boot"], False)):
+                subprocess.run(["systemd-tmpfiles", f"--root={tmp}", *action, rules,
+                                ROOT / "etc/tmpfiles.d/t3os-spaces.conf"], check=True)
+                self.assertEqual(cookie.is_symlink(), keep)
+                self.assertTrue((folder / "SingletonSocket").is_socket())
+                self.assertFalse((folder / "other").exists())
+                self.assertFalse(unrelated.is_symlink())
 
     @unittest.skipUnless(shutil.which("systemd-tmpfiles"), "needs systemd")
     def test_running_screens_keep_their_lock_until_reboot(self):
