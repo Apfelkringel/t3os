@@ -1062,6 +1062,85 @@ class UpdateTests(CommandTests):
             self.assertEqual(code, 0, out)
             self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
 
+    def test_clean_dry_run_and_apply_preserve_active_and_chat_data(self):
+        tmp_dir = self.tmp / "tmp"
+        home = self.tmp / "home"
+        tmp_dir.mkdir()
+        home.mkdir()
+        old = time.time() - 90000
+        # Eligible /tmp scratch
+        old_pytest = tmp_dir / "pytest-of-tester"
+        old_pytest.mkdir()
+        (old_pytest / "blob").write_bytes(b"x" * 2048)
+        os.utime(old_pytest / "blob", (old, old))
+        os.utime(old_pytest, (old, old))
+        # Protected /tmp items: fresh, held by a live process, symlink, spaces, claude-1000
+        fresh_pw = tmp_dir / "playwright-fresh"
+        fresh_pw.mkdir()
+        held_pw = tmp_dir / "playwright-held"
+        held_pw.mkdir()
+        os.utime(held_pw, (old, old))
+        link_target = self.tmp / "outside"
+        link_target.mkdir()
+        sym = tmp_dir / "pytest-of-link"
+        sym.symlink_to(link_target)
+        spaces = tmp_dir / "t3os-spaces"
+        spaces.mkdir()
+        os.utime(spaces, (old, old))
+        claude_tmp = tmp_dir / "claude-1000"
+        claude_tmp.mkdir()
+        os.utime(claude_tmp, (old, old))
+        # Chat data in home (must NEVER be touched)
+        chat_hist = home / ".claude/projects/demo"
+        chat_hist.mkdir(parents=True)
+        (chat_hist / "session.jsonl").write_text("{}\n")
+        os.utime(chat_hist / "session.jsonl", (old, old))
+        # Git repo with stale index.lock and tmp_pack_*, plus a fresh lock
+        repo = home / "Code/app"
+        (repo / ".git/objects/pack").mkdir(parents=True)
+        stale_lock = repo / ".git/index.lock"
+        stale_lock.write_text("")
+        os.utime(stale_lock, (old, old))
+        stale_pack = repo / ".git/objects/pack/tmp_pack_abc"
+        stale_pack.write_bytes(b"p" * 4096)
+        os.utime(stale_pack, (old, old))
+        fresh_repo = home / "Code/fresh"
+        (fresh_repo / ".git").mkdir(parents=True)
+        fresh_lock = fresh_repo / ".git/index.lock"
+        fresh_lock.write_text("")
+
+        with mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
+                mock.patch.object(t3os.Path, "home", return_value=home), \
+                mock.patch.object(t3os, "open_user_paths", return_value=[str(held_pw / "fd0")]), \
+                mock.patch.object(t3os, "git_is_running", return_value=False):
+            # Dry run reports candidates without deleting anything.
+            code, out = self.run_command("clean")
+            self.assertEqual(code, 0, out)
+            self.assertIn("Dry run:", out)
+            self.assertIn("pytest-of-tester", out)
+            self.assertIn("index.lock", out)
+            self.assertIn("tmp_pack_abc", out)
+            self.assertTrue(old_pytest.exists() and stale_lock.exists() and stale_pack.exists())
+
+            # With git running, git locks and packs are skipped.
+            with mock.patch.object(t3os, "git_is_running", return_value=True):
+                code, out = self.run_command("clean")
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("index.lock", out)
+                self.assertNotIn("tmp_pack_abc", out)
+
+            # Apply removes only the verified safe items.
+            code, out = self.run_command("clean", "--apply")
+            self.assertEqual(code, 0, out)
+            self.assertIn("Removed 3 item(s)", out)
+            self.assertFalse(old_pytest.exists())
+            self.assertFalse(stale_lock.exists())
+            self.assertFalse(stale_pack.exists())
+            # Everything protected remains untouched.
+            for keep in (fresh_pw, held_pw, link_target, sym, spaces, claude_tmp,
+                         chat_hist / "session.jsonl", fresh_lock):
+                self.assertTrue(keep.exists() or keep.is_symlink(), keep)
+
 
 class DoctorTests(unittest.TestCase):
     def test_local_probe_has_what_ssh_gives(self):

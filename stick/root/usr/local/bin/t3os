@@ -4,6 +4,7 @@
   t3os info              version, updates and hardware of this PC
   t3os guide [topic]     known problems and what to do, from the newest release
   t3os run ...           start, inspect and stop supervised background jobs
+  t3os clean [--apply]   find and remove abandoned /tmp scratch and stale git locks
   t3os feedback ...      draft a report about t3os. It is sent only after a yes
   t3os update ...        what a newer release changes, and the record of an update
   t3os doctor ...        check this PC. Changes nothing
@@ -37,6 +38,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -65,6 +67,9 @@ DRAFTS = Path.home() / ".local/state/t3os/feedback"
 RUNS = Path.home() / ".local/state/t3os/runs"
 RUN_PREFIX = "t3os-run-"
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
+CLEAN_TMP = Path("/tmp")
+CLEAN_PREFIXES = ("pytest-of-", "playwright", ".org.chromium.", "t3os-doctor-")
+CLEAN_CODE_ROOTS = ("Code", "code", "src", "projects", "work")
 
 KINDS = ("bug", "confusing", "missing_capability", "wrong_docs", "other")
 AREAS = ("install", "update", "kernel", "network", "screens", "browser", "disk", "tools", "guide", "other")
@@ -1171,6 +1176,199 @@ def run_command(args: argparse.Namespace) -> None:
     {"start": run_start, "list": run_list, "logs": run_logs, "stop": run_stop}[args.action](args)
 
 
+# ------------------------------------------------------------------ clean
+
+
+def open_user_paths() -> List[str]:
+    """Paths currently held open (fd or cwd) by any running process of this user on Linux."""
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return []
+    uid = os.getuid()
+    me = os.getpid()
+    held: List[str] = []
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == me:
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+        except OSError:
+            continue
+        with contextlib.suppress(OSError):
+            held.append(os.readlink(str(entry / "cwd")))
+        with contextlib.suppress(OSError), os.scandir(entry / "fd") as fds:
+            for fd in fds:
+                with contextlib.suppress(OSError):
+                    held.append(os.readlink(fd.path))
+    return held
+
+
+def path_is_held(target: Path, held: List[str]) -> bool:
+    prefix = str(target)
+    slash = prefix + os.sep
+    return any(p == prefix or p.startswith(slash) for p in held)
+
+
+def path_size_and_latest_mtime(path: Path) -> Tuple[int, float]:
+    try:
+        st = path.lstat()
+    except OSError:
+        return 0, 0.0
+    total = st.st_size
+    latest = st.st_mtime
+    if stat.S_ISDIR(st.st_mode):
+        for root, dirs, files in os.walk(path, followlinks=False):
+            for name in files + dirs:
+                with contextlib.suppress(OSError):
+                    fst = os.lstat(os.path.join(root, name))
+                    total += fst.st_size
+                    if fst.st_mtime > latest:
+                        latest = fst.st_mtime
+    return total, latest
+
+
+def git_is_running() -> bool:
+    try:
+        proc = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True, timeout=5)
+    except OSError:
+        return True
+    if proc.returncode != 0:
+        return True
+    return any(Path(line.strip()).name == "git" for line in proc.stdout.splitlines() if line.strip())
+
+
+def clean_candidates(tmp_dir: Path, home: Path, *, min_tmp_age_s: float = 86400,
+                     min_pack_age_s: float = 3600, min_lock_age_s: float = 300) -> List[Tuple[str, Path, int]]:
+    """Return safe cleanup candidates as (kind, path, size_bytes). Never touches chat or session data."""
+    uid = os.getuid()
+    now = time.time()
+    held = open_user_paths()
+    items: List[Tuple[str, Path, int]] = []
+    if tmp_dir.is_dir():
+        with contextlib.suppress(OSError), os.scandir(tmp_dir) as entries:
+            for entry in entries:
+                if not any(entry.name.startswith(p) for p in CLEAN_PREFIXES):
+                    continue
+                target = Path(entry.path)
+                try:
+                    st = target.lstat()
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode) or st.st_uid != uid:
+                    continue
+                size, latest = path_size_and_latest_mtime(target)
+                if now - latest < min_tmp_age_s or path_is_held(target, held):
+                    continue
+                items.append(("tmp", target, size))
+
+    if not git_is_running():
+        roots = [home / name for name in CLEAN_CODE_ROOTS]
+        worktrees = home / ".t3/worktrees"
+        if worktrees.is_dir():
+            roots.append(worktrees)
+        seen_inodes = set()
+        for base in roots:
+            if not base.is_dir():
+                continue
+            stack: List[Tuple[Path, int]] = [(base, 0)]
+            while stack:
+                folder, depth = stack.pop()
+                git = folder / ".git"
+                try:
+                    is_dir = git.is_dir() and not git.is_symlink()
+                    is_file = git.is_file() and not git.is_symlink()
+                except OSError:
+                    is_dir = is_file = False
+                if is_dir:
+                    for pack in (git / "objects/pack").glob("tmp_pack_*"):
+                        with contextlib.suppress(OSError):
+                            st = pack.lstat()
+                            k = (st.st_dev, st.st_ino)
+                            if stat.S_ISREG(st.st_mode) and k not in seen_inodes and now - st.st_mtime >= min_pack_age_s:
+                                if not path_is_held(pack, held):
+                                    seen_inodes.add(k)
+                                    items.append(("git-tmp-pack", pack, st.st_size))
+                    for lock in [git / "index.lock", *(git / "worktrees").glob("*/index.lock")]:
+                        with contextlib.suppress(OSError):
+                            st = lock.lstat()
+                            k = (st.st_dev, st.st_ino)
+                            if stat.S_ISREG(st.st_mode) and k not in seen_inodes and now - st.st_mtime >= min_lock_age_s:
+                                if not path_is_held(lock, held):
+                                    seen_inodes.add(k)
+                                    items.append(("git-lock", lock, st.st_size))
+                elif is_file:
+                    with contextlib.suppress(OSError):
+                        line = git.read_text(encoding="utf-8", errors="replace").strip()
+                        if line.startswith("gitdir:"):
+                            gitdir = Path(line.partition(":")[2].strip())
+                            if not gitdir.is_absolute():
+                                gitdir = (folder / gitdir).resolve()
+                            lock = gitdir / "index.lock"
+                            st = lock.lstat()
+                            k = (st.st_dev, st.st_ino)
+                            if stat.S_ISREG(st.st_mode) and k not in seen_inodes and now - st.st_mtime >= min_lock_age_s:
+                                if not path_is_held(lock, held):
+                                    seen_inodes.add(k)
+                                    items.append(("git-lock", lock, st.st_size))
+                if depth < 4:
+                    with contextlib.suppress(OSError), os.scandir(folder) as entries:
+                        for entry in entries:
+                            if entry.name != "node_modules" and not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                                stack.append((Path(entry.path), depth + 1))
+    return sorted(items, key=lambda item: (-item[2], str(item[1])))
+
+
+def format_bytes(n: int) -> str:
+    if n >= 1024**3:
+        return f"{n / 1024**3:.2f} GiB"
+    if n >= 1024**2:
+        return f"{n / 1024**2:.1f} MiB"
+    if n >= 1024:
+        return f"{n / 1024:.1f} KiB"
+    return f"{n} B"
+
+
+def clean(args: argparse.Namespace) -> None:
+    items = clean_candidates(CLEAN_TMP, Path.home())
+    total = sum(size for _, _, size in items)
+    cache_cmds: List[List[str]] = []
+    if args.caches:
+        if shutil.which("uv"):
+            cache_cmds.append(["uv", "cache", "prune"])
+        if shutil.which("pnpm"):
+            cache_cmds.append(["pnpm", "store", "prune"])
+    if not items and not cache_cmds:
+        print("Nothing to clean.")
+        return
+    for kind, path, size in items:
+        print(f"{kind:13} {format_bytes(size):>10}  {path}")
+    for cmd in cache_cmds:
+        print(f"{'cache-prune':13} {'':>10}  {' '.join(cmd)}")
+    if not args.apply:
+        print(f"\nDry run: {len(items)} item(s), {format_bytes(total)} reclaimable. Re-run with --apply to remove.")
+        return
+    removed, freed, failed = 0, 0, []
+    for _, path, size in items:
+        try:
+            st = path.lstat()
+            if stat.S_ISDIR(st.st_mode):
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            removed += 1
+            freed += size
+        except OSError as error:
+            failed.append(f"{path}: {error.strerror or error}")
+    for cmd in cache_cmds:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            failed.append(f"{' '.join(cmd)}: {proc.stderr.strip() or f'exit {proc.returncode}'}")
+    print(f"\nRemoved {removed} item(s), freed {format_bytes(freed)}.")
+    if failed:
+        raise Stop("Some items could not be cleaned: " + "; ".join(failed))
+
+
 # -------------------------------------------------------------------- main
 
 
@@ -1201,6 +1399,14 @@ def parse(argv: List[str]) -> argparse.Namespace:
     one.add_argument("name", nargs="?")
     one.add_argument("--all", action="store_true", help="stop all t3os run jobs")
     sub.set_defaults(run=run_command)
+
+    sub = verbs.add_parser("clean", help="find and remove abandoned /tmp scratch and stale git locks",
+                           description="Dry run by default. Scans only abandoned user-owned /tmp scratch folders "
+                                       "(pytest, playwright, chromium, t3os-doctor) not held by running processes, "
+                                       "plus stale git tmp_pack and index.lock files. Never touches chat or session history.")
+    sub.add_argument("--apply", action="store_true", help="actually delete the listed items")
+    sub.add_argument("--caches", action="store_true", help="also prune uv and pnpm package caches")
+    sub.set_defaults(run=clean)
 
     sub = verbs.add_parser("feedback", help="draft a report about t3os, send it after a yes",
                            description="Draft a report about t3os itself, not about your user's code, and not about a "

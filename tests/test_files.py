@@ -238,6 +238,33 @@ class FileTests(unittest.TestCase):
             links = {path.name: str(path.readlink()) for path in Path(tmp, "usr/share/terminfo/x").iterdir()}
         self.assertEqual(links, {"xterm-ghostty": "/usr/share/terminfo/g/ghostty", "xterm-kitty": "/usr/share/terminfo/k/kitty"})
 
+    def test_journald_config_bounds_disk_usage_and_retention(self):
+        text = (ROOT / "etc/systemd/journald.conf.d/90-t3os.conf").read_text()
+        self.assertIn("[Journal]", text)
+        self.assertRegex(text, r"(?m)^SystemMaxUse=\d+[MG]$")
+        self.assertRegex(text, r"(?m)^MaxRetentionSec=\d+day$")
+
+    @unittest.skipUnless(shutil.which("systemd-tmpfiles"), "needs systemd")
+    def test_cleanup_tmpfiles_keeps_spaces_and_chrome_cookies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spaces = Path(tmp, "tmp/t3os-spaces")
+            spaces.mkdir(parents=True)
+            (spaces / "ctl.sock").touch()
+            chrome = Path(tmp, "tmp/com.google.Chrome.abc123")
+            chrome.mkdir(parents=True)
+            (chrome / "SingletonCookie").symlink_to("placeholder")
+            scratch = Path(tmp, "tmp/pytest-of-tester/run1")
+            scratch.mkdir(parents=True)
+            old = 1_000_000_000
+            for p in (scratch, scratch.parent, spaces, spaces / "ctl.sock", chrome):
+                os.utime(p, (old, old))
+            subprocess.run(["systemd-tmpfiles", f"--root={tmp}", "--clean",
+                            ROOT / "etc/tmpfiles.d/t3os-spaces.conf",
+                            ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf"], check=True)
+            self.assertTrue((spaces / "ctl.sock").exists())
+            self.assertTrue((chrome / "SingletonCookie").is_symlink())
+            self.assertFalse(scratch.exists())
+
     @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
     def test_a_job_in_tmux_does_not_get_the_agent_that_started_the_server(self):
         with tempfile.TemporaryDirectory() as tmp:

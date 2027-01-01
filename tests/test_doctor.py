@@ -923,6 +923,33 @@ class ParserTests(unittest.TestCase):
                     self.assertEqual(status, expected_status)
                     self.assertIn(needle, detail)
 
+    def test_limits_git_locks_warns_only_for_stale_unheld_locks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            repo = home / "Code/app"
+            (repo / ".git/worktrees/wt1").mkdir(parents=True)
+            lock = repo / ".git/index.lock"
+            wt_lock = repo / ".git/worktrees/wt1/index.lock"
+            lock.write_text("")
+            wt_lock.write_text("")
+            box = mock.Mock(home=home, t3=home / ".t3", label=lambda p: str(p).replace(str(home), "~"))
+
+            # Fresh locks are OK.
+            with mock.patch.object(doctor, "git_process_running", return_value=False):
+                self.assertEqual(doctor.limits_git_locks(box)[0], doctor.OK)
+
+            old = time.time() - 600
+            os.utime(lock, (old, old))
+            os.utime(wt_lock, (old, old))
+            # While git is running, old locks do not warn.
+            with mock.patch.object(doctor, "git_process_running", return_value=True):
+                self.assertEqual(doctor.limits_git_locks(box)[0], doctor.OK)
+            # With no git running, both stale locks warn.
+            with mock.patch.object(doctor, "git_process_running", return_value=False):
+                status, detail = doctor.limits_git_locks(box)
+                self.assertEqual(status, doctor.WARN)
+                self.assertIn("2 stale git index.lock", detail)
+
     def test_connect_reports_the_last_transition(self):
         up = "T3 Connect is reachable from other devices. Tunnel connected\n"
         down = "✕ T3 Connect is NOT reachable from other devices\n  cause: dns_failed\n"

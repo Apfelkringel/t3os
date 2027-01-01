@@ -10,7 +10,7 @@
 - Browser and Electron sandboxes work. Do not add `--no-sandbox`.
 - Use `~/Code` for repos and `~/.cache` for large temporary files. `/tmp` is on the root disk, which is small on most boxes.
 - Use `git t3os-commit` here with the same arguments as `git commit`. It waits for Linux to write the commit and index to disk. If that fails, check `git log` and `git status` before retrying.
-- Check space with `df -h / ~ ~/.t3/userdata`. T3 Code data can fill its own volume. Keep large builds in the worktree. Use `cp --reflink=auto` for copies on the same file system.
+- Check space with `df -h / ~ ~/.t3/userdata`. T3 Code data can fill its own volume. Keep large builds in the worktree. Use `cp --reflink=auto` for copies on the same file system. Run `t3os clean` (dry run) or `t3os clean --apply` to clear abandoned `/tmp` test/browser scratch and stale Git locks without touching chat history.
 - To run Python on another box, send it on stdin: `ssh host 'python3 -' < script.py`. In a shell, a stray `import` line starts a screenshot tool that can block the screen.
 - Before a large build, check `nproc`, `free -h` and `cat /proc/pressure/{cpu,memory}`. Other agents share this host.
 - A job can run out of memory while the host still has free RAM. In a systemd user scope, run `systemctl --user show "$(basename "$(cut -d: -f3 /proc/self/cgroup)")" -p MemoryCurrent -p EffectiveMemoryHigh -p EffectiveMemoryMax -p MemorySwapCurrent -p MemorySwapMax`. The values are in bytes. Several threads can share one scope and its limits.

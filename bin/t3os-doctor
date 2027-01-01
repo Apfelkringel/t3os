@@ -1574,6 +1574,100 @@ def limits_git_tmp_packs(box: Box) -> Result:
     return (FAIL if size > 50e9 else WARN), f"{count} leftover git tmp_pack files, {gb(size)}"
 
 
+def git_process_running() -> bool:
+    rc, out, _ = run(["ps", "-eo", "comm="], timeout=5)
+    if rc != 0:
+        return True  # fail safe: assume git might be running if ps fails
+    return any(Path(line.strip()).name == "git" for line in out.splitlines() if line.strip())
+
+
+def find_stale_git_locks(roots: List[Path], min_age_s: float = 300, deadline_s: float = 10) -> Tuple[List[Path], bool]:
+    """Find .git/index.lock and worktree index.lock files older than min_age_s."""
+    stale: List[Path] = []
+    seen = set()
+    now = time.time()
+    deadline = time.monotonic() + deadline_s
+    incomplete = False
+    pending: List[Tuple[Path, int]] = []
+    for base in roots:
+        try:
+            info = base.stat()
+        except OSError:
+            continue
+        key = (info.st_dev, info.st_ino)
+        if key not in seen:
+            seen.add(key)
+            pending.append((base, 0))
+    deferred: List[Tuple[Path, int]] = []
+    for queue in (pending[::-1], deferred):
+        while queue:
+            if time.monotonic() > deadline:
+                incomplete = True
+                break
+            folder, depth = queue.pop()
+            git = folder / ".git"
+            has_git = False
+            try:
+                is_dir = git.is_dir() and not git.is_symlink()
+                is_file = git.is_file() and not git.is_symlink()
+            except OSError:
+                is_dir = is_file = False
+            if is_dir:
+                has_git = True
+                candidates = [git / "index.lock", *(git / "worktrees").glob("*/index.lock")]
+                for lock in candidates:
+                    try:
+                        st = lock.lstat()
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= min_age_s:
+                        k = (st.st_dev, st.st_ino)
+                        if k not in seen:
+                            seen.add(k)
+                            stale.append(lock)
+            elif is_file:
+                has_git = True
+                try:
+                    line = git.read_text(encoding="utf-8", errors="replace").strip()
+                    if line.startswith("gitdir:"):
+                        gitdir = Path(line.partition(":")[2].strip())
+                        if not gitdir.is_absolute():
+                            gitdir = (folder / gitdir).resolve()
+                        lock = gitdir / "index.lock"
+                        st = lock.lstat()
+                        if stat.S_ISREG(st.st_mode) and now - st.st_mtime >= min_age_s:
+                            k = (st.st_dev, st.st_ino)
+                            if k not in seen:
+                                seen.add(k)
+                                stale.append(lock)
+                except OSError:
+                    pass
+            if depth == 4:
+                continue
+            target = deferred if has_git and depth else queue
+            with contextlib.suppress(OSError), os.scandir(folder) as entries:
+                target.extend((Path(entry.path), depth + 1) for entry in entries
+                              if entry.name != "node_modules" and not entry.name.startswith(".")
+                              and entry.is_dir(follow_symlinks=False))
+    return stale, incomplete
+
+
+@check("limits", "git-locks")
+def limits_git_locks(box: Box) -> Result:
+    roots = [box.home / name for name in CODE_ROOTS]
+    worktrees = box.t3 / "worktrees"
+    if worktrees.is_dir():
+        roots.append(worktrees)
+    stale, incomplete = find_stale_git_locks(roots)
+    if stale and not git_process_running():
+        sample = ", ".join(box.label(p) for p in stale[:3])
+        extra = f" (+{len(stale) - 3} more)" if len(stale) > 3 else ""
+        return WARN, f"{len(stale)} stale git index.lock (>5m old, no git running): {sample}{extra}"
+    if incomplete:
+        return WARN, "git lock scan incomplete after 10s"
+    return OK, ""
+
+
 def probe() -> dict:
     box = Box()
     results: Dict[str, Result] = {}
