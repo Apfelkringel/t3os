@@ -700,6 +700,8 @@ class ConfigProbeTests(unittest.TestCase):
             ({}, 'approval_policy.reject = true', doctor.WARN),
             ({}, 'sandbox_mode = "broken', doctor.WARN),
             ({}, "sandbox_mode = '''read-only'''", doctor.WARN),
+            ({}, 'profile = "safe"\n[profiles.safe]\nsandbox_mode = "read-only"', doctor.WARN),
+            ({}, 'default_permissions = ":read-only"', doctor.WARN),
             (None, 'model = "x"', doctor.WARN),
             ({"defaultMode": []}, 'model = "x"', doctor.WARN),
             ({}, full, doctor.WARN),
@@ -756,8 +758,8 @@ class ConfigProbeTests(unittest.TestCase):
         text = '"sandbox_mode" = "workspace-write"\n\'approval_policy\' = "\\u006eever"\n'
         self.assertEqual(doctor.toml_top(text, "sandbox_mode"), "workspace-write")
         self.assertEqual(doctor.toml_top(text, "approval_policy"), "never")
-        box = mock.Mock(home=Path("/test"), claude=[])
-        with mock.patch.object(doctor, "read", return_value=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            box = mock.Mock(home=Path(tmp), claude=[])
             self.assertEqual(doctor.sandbox_harness(box)[0], doctor.SKIP)
             self.assertEqual(doctor.shell_claude(box)[0], doctor.SKIP)
 

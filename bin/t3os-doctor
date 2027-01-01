@@ -592,6 +592,8 @@ def sandbox_harness(box: Box) -> Result:
             settings = toml_table(codex)
         except ValueError:
             return WARN, "invalid Codex config.toml"
+        if "profile" in settings or "default_permissions" in settings:
+            return WARN, "check the permissions of the selected Codex profile"
         defaults = defaults and "sandbox_mode" not in settings and "approval_policy" not in settings
         sandbox = settings.get("sandbox_mode", "default")
         approval = settings.get("approval_policy", "default")

@@ -359,10 +359,10 @@ virtual machine on 2026-12-20. Where no real hardware was tested, the text says 
 On t3os, the doctor accepts the default Claude Code and Codex permissions. Over SSH these
 tools can ask for permission. T3 Code lets you choose permissions for each thread.
 
-A `sandbox.harness` warning can mean you chose a more restrictive mode or gave one tool
-full access and left the other at its defaults. The doctor needs Python 3.11 or newer
-to confirm the Codex defaults. Check `t3os doctor --json` for details before you start
-unattended work. You can keep permission prompts enabled.
+A `sandbox.harness` warning can mean you selected a Codex profile, chose a more restrictive
+mode or gave one tool full access and left the other at its defaults. The doctor needs
+Python 3.11 or newer to confirm the Codex defaults. Check `t3os doctor --json` for details
+before you start unattended work. You can keep permission prompts enabled.
 
 ### Use Linux 7.0 instead of 7.3
 
