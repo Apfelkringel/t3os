@@ -1271,7 +1271,7 @@ class UpdateTests(CommandTests):
                 with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
                     self.assertEqual(t3os.any_process_running(("npm", "npx")), expected, ps_out)
 
-    def test_clean_reclaims_chrome_files_node_cache_files_and_old_claude_tmp_safely(self):
+    def test_clean_reclaims_chrome_files_and_node_cache_files_safely(self):
         short_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="t3w3-")
         self.addCleanup(short_tmp.cleanup)
         tmp_dir = Path(short_tmp.name)
@@ -1320,71 +1320,33 @@ class UpdateTests(CommandTests):
         nc_fresh = nc_dir / "fresh.cache"
         nc_fresh.write_bytes(b"f" * 1024)
 
-        # /tmp/claude-<uid>: clean only old closed UUID dirs under -<project>, never bundled-skills or active/recent/held
-        claude_root = tmp_dir / f"claude-{uid}"
-        bundled = claude_root / "bundled-skills"
-        bundled.mkdir(parents=True)
-        (bundled / "skill.md").write_text("keep")
-        os.utime(bundled / "skill.md", (old_4d, old_4d))
-        os.utime(bundled, (old_4d, old_4d))
-        proj = claude_root / "-home-user-Code-demo"
-        old_uuid = proj / "11111111-2222-3333-4444-555555555555"
-        (old_uuid / "scratchpad").mkdir(parents=True)
-        (old_uuid / "scratchpad/out.bin").write_bytes(b"s" * 8192)
-        os.utime(old_uuid / "scratchpad/out.bin", (old_4d, old_4d))
-        os.utime(old_uuid / "scratchpad", (old_4d, old_4d))
-        os.utime(old_uuid, (old_4d, old_4d))
-        recent_uuid = proj / "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-        recent_uuid.mkdir(parents=True)
-        os.utime(recent_uuid, (old_2d, old_2d))  # 2d < 3d threshold: must stay
-        held_uuid = proj / "99999999-8888-7777-6666-555555555555"
-        held_uuid.mkdir(parents=True)
-        os.utime(held_uuid, (old_4d, old_4d))
-        non_uuid = proj / "not-a-uuid"
-        non_uuid.mkdir(parents=True)
-        os.utime(non_uuid, (old_4d, old_4d))
+        # /tmp/claude-<uid> session scratch is NEVER touched by `t3os clean` (protects live/resumable sessions).
+        claude_uuid = tmp_dir / f"claude-{uid}/-home-octocat-Code-demo/11111111-2222-3333-4444-555555555555"
+        (claude_uuid / "scratchpad").mkdir(parents=True)
+        (claude_uuid / "scratchpad/out.bin").write_bytes(b"s" * 8192)
+        os.utime(claude_uuid / "scratchpad/out.bin", (old_4d, old_4d))
+        os.utime(claude_uuid / "scratchpad", (old_4d, old_4d))
+        os.utime(claude_uuid, (old_4d, old_4d))
 
-        held_list = [str(held_crx), str(nc_held), str(held_uuid / "tasks/run.output")]
+        held_list = [str(held_crx), str(nc_held)]
         with mock.patch.dict(os.environ, {"T3CODE_HOME": str(home / ".t3")}), \
                 mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
                 mock.patch.object(t3os.Path, "home", return_value=home), \
                 mock.patch.object(t3os, "open_user_paths", return_value=held_list), \
-                mock.patch.object(t3os, "git_is_running", return_value=False), \
-                mock.patch.object(t3os, "claude_is_running", return_value=False):
-            # While Claude Code is running, no /tmp/claude-<uid> scratch dirs are touched.
-            with mock.patch.object(t3os, "claude_is_running", return_value=True):
-                code, out = self.run_command("clean")
-                self.assertEqual(code, 0, out)
-                self.assertNotIn("claude-tmp", out)
+                mock.patch.object(t3os, "git_is_running", return_value=False):
+            code, out = self.run_command("clean")
+            self.assertEqual(code, 0, out)
+            self.assertIn("node-cache-files", out)
+            self.assertIn("tmp-file", out)
+            self.assertNotIn(f"claude-{uid}", out)
 
-            # TOCTOU: if Claude starts between scan and delete, claude-tmp is skipped cleanly.
-            with mock.patch.object(t3os, "claude_is_running", side_effect=[False, True]):
-                code, out = self.run_command("clean", "--apply")
-                self.assertEqual(code, 0, out)
-                self.assertIn("claude started running", out)
-                self.assertTrue(old_uuid.exists())
-                for gone in (stale_crx, stale_chromium_file, pw_dl, pup_dir, nc_stale):
-                    self.assertFalse(gone.exists(), gone)
-
-            # Once Claude is no longer running, the abandoned >3d UUID scratch dir is removed cleanly.
             code, out = self.run_command("clean", "--apply")
             self.assertEqual(code, 0, out)
-            self.assertIn("Removed 1 item(s)", out)
-            self.assertFalse(old_uuid.exists())
-            for kept in (fresh_crx, held_crx, sym_crx, sym_target, nc_dir, nc_held, nc_fresh,
-                         claude_root, bundled / "skill.md", recent_uuid, held_uuid, non_uuid):
+            self.assertIn("Removed 5 item(s)", out)
+            for gone in (stale_crx, stale_chromium_file, pw_dl, pup_dir, nc_stale):
+                self.assertFalse(gone.exists(), gone)
+            for kept in (fresh_crx, held_crx, sym_crx, sym_target, nc_dir, nc_held, nc_fresh, claude_uuid / "scratchpad/out.bin"):
                 self.assertTrue(kept.exists() or kept.is_symlink(), kept)
-
-        # claude_is_running detects both PATH `claude` and native versioned binaries, ignoring unrelated commands.
-        for ps_out, expected in (
-            ("999999 /home/octocat/.local/bin/claude --resume abc\n", True),
-            ("999999 /home/octocat/.local/share/claude/versions/2.1.358 --print\n", True),
-            ("999999 /usr/bin/env FOO=1 /home/octocat/.local/share/claude/versions/2.1.358\n", True),
-            ("999999 ccusage claude session\n", False),
-            (f"{os.getpid()} /home/octocat/.local/bin/claude\n", False),
-        ):
-            with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
-                self.assertEqual(t3os.claude_is_running(), expected, ps_out)
 
     def test_browser_start_status_url_and_stop(self):
         fake = self.tmp / "browserbin"
