@@ -47,6 +47,15 @@ class FileTests(unittest.TestCase):
                 addr = ipaddress.ip_address(server)
                 self.assertTrue(addr.is_global, (key, server))
 
+    def test_wifi_and_ssh_tuning_configs_are_valid_and_scoped(self):
+        iwl = (ROOT / "etc/modprobe.d/90-t3os-iwlwifi.conf").read_text()
+        self.assertRegex(iwl, r"(?m)^options iwlmvm power_scheme=1$")
+        ssh = (ROOT / "etc/ssh/sshd_config.d/10-t3os-tuning.conf").read_text()
+        for key in ("ClientAliveInterval", "ClientAliveCountMax", "MaxSessions", "MaxStartups"):
+            self.assertRegex(ssh, rf"(?m)^{key}\s+\S+$")
+        for forbidden in ("PasswordAuthentication", "PermitRootLogin", "KbdInteractiveAuthentication", "HostKey"):
+            self.assertNotIn(forbidden, ssh)
+
     def test_json_and_xml_parse(self):
         json.loads((ROOT / "etc/claude-code/managed-settings.json").read_text())
         ET.parse(ROOT / "etc/xdg/t3os/openbox-menu.xml")

@@ -132,6 +132,23 @@ class DnsTests(unittest.TestCase):
                     mock.patch.object(doctor, "run", side_effect=[(0, "ok\n", ""), (0, "[Resolve]\nDNS=1.1.1.1\n", "")]):
                 self.assertEqual(doctor.boot_dns(box), (doctor.OK, "github.com resolved"))
 
+    def test_boot_wifi_checks_iwlmvm_and_mt7925e_power_settings(self):
+        box = mock.Mock(linux=True)
+        for files, expected_status, needle in (
+            ({}, doctor.SKIP, "no iwlmvm"),
+            ({"/sys/module/iwlmvm/parameters/power_scheme": "1\n"}, doctor.OK, "iwlmvm active"),
+            ({"/sys/module/iwlmvm/parameters/power_scheme": "2\n"}, doctor.WARN, "options iwlmvm power_scheme=1"),
+            ({"/sys/module/iwlmvm/parameters/power_scheme": "2\n",
+              "/etc/modprobe.d/90-t3os-iwlwifi.conf": "options iwlmvm power_scheme=1\n"},
+             doctor.WARN, "reboot to apply"),
+            ({"/sys/module/mt7925e/parameters/disable_aspm": "Y\n"}, doctor.OK, "mt7925e ASPM off"),
+            ({"/sys/module/mt7925e/parameters/disable_aspm": "N\n"}, doctor.WARN, "disable_aspm=N"),
+        ):
+            with self.subTest(files=files), mock.patch.object(doctor, "read", side_effect=lambda p, d="": files.get(str(p), d)):
+                st, detail = doctor.boot_wifi(box)
+                self.assertEqual(st, expected_status)
+                self.assertIn(needle, detail)
+
 
 class TailscaleTests(unittest.TestCase):
     def test_bad_status_or_expiry_never_reports_a_healthy_connection(self):
