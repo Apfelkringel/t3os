@@ -76,15 +76,22 @@ CLEAN_TMP = Path("/tmp")
 CLEAN_PREFIXES = (
     "pytest-of-",
     "playwright-artifacts-",
+    "playwright-download-",
     "playwright_chromiumdev_profile-",
     "playwright_firefoxdev_profile-",
     "playwright_webkitdev_profile-",
     "playwright-transform-cache-",
+    "puppeteer_dev_profile-",
     ".org.chromium.",
     "org.chromium.Chromium.",
     "com.google.Chrome.",
     "t3os-doctor-",
 )
+CLEAN_FILE_PREFIXES = (
+    ".com.google.Chrome.",
+    ".org.chromium.Chromium.",
+)
+CLEAN_CLAUDE_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 CLEAN_CODE_ROOTS = ("Code", "code", "src", "projects", "work")
 CLEAN_SKIP_DIRS = frozenset({
     "node_modules", "venv", "__pycache__", "target", "dist", "build",
@@ -92,6 +99,7 @@ CLEAN_SKIP_DIRS = frozenset({
 })
 CLEAN_MIN_TMP_AGE_S = 86400
 CLEAN_MIN_NODE_CACHE_AGE_S = 172800
+CLEAN_MIN_CLAUDE_TMP_AGE_S = 259200
 CLEAN_MIN_PACK_AGE_S = 3600
 CLEAN_MIN_LOCK_AGE_S = 300
 
@@ -1516,32 +1524,41 @@ def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> boo
 def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = None,
                      min_tmp_age_s: float = CLEAN_MIN_TMP_AGE_S,
                      min_node_cache_age_s: float = CLEAN_MIN_NODE_CACHE_AGE_S,
+                     min_claude_tmp_age_s: float = CLEAN_MIN_CLAUDE_TMP_AGE_S,
                      min_pack_age_s: float = CLEAN_MIN_PACK_AGE_S,
                      min_lock_age_s: float = CLEAN_MIN_LOCK_AGE_S) -> List[Tuple[str, Path, int]]:
     """Return safe cleanup candidates as (kind, path, size_bytes). Never touches chat or session data."""
     uid = os.getuid()
     now = time.time()
     held = open_user_paths()
+    held_set = set(held)
     live_sockets = live_unix_sockets()
     items: List[Tuple[str, Path, int]] = []
     if tmp_dir.is_dir():
         with contextlib.suppress(OSError), os.scandir(tmp_dir) as entries:
             for entry in entries:
-                if not any(entry.name.startswith(p) for p in CLEAN_PREFIXES):
+                is_dir_prefix = any(entry.name.startswith(p) for p in CLEAN_PREFIXES)
+                is_file_prefix = any(entry.name.startswith(p) for p in CLEAN_FILE_PREFIXES)
+                if not (is_dir_prefix or is_file_prefix):
                     continue
                 target = Path(entry.path)
                 try:
                     st = target.lstat()
                 except OSError:
                     continue
-                if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+                if st.st_uid != uid:
                     continue
-                if dir_has_live_socket(target, live_sockets):
-                    continue
-                size, latest = path_size_and_latest_mtime(target)
-                if now - latest < min_tmp_age_s or path_is_held(target, held):
-                    continue
-                items.append(("tmp", target, size))
+                if stat.S_ISDIR(st.st_mode) and is_dir_prefix:
+                    if dir_has_live_socket(target, live_sockets):
+                        continue
+                    size, latest = path_size_and_latest_mtime(target)
+                    if now - latest < min_tmp_age_s or path_is_held(target, held):
+                        continue
+                    items.append(("tmp", target, size))
+                elif stat.S_ISREG(st.st_mode) and is_file_prefix:
+                    if now - st.st_mtime < min_tmp_age_s or str(target) in held_set:
+                        continue
+                    items.append(("tmp-file", target, st.st_size))
         node_cache = tmp_dir / "node-compile-cache"
         try:
             nc_st = node_cache.lstat()
@@ -1559,9 +1576,60 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
                         continue
                     size, latest = path_size_and_latest_mtime(child)
-                    if now - latest < min_node_cache_age_s or path_is_held(child, held):
+                    if now - latest >= min_node_cache_age_s and not path_is_held(child, held):
+                        items.append(("node-cache", child, size))
+                    elif str(child) not in held_set:
+                        stale_bytes = 0
+                        stale_files = 0
+                        with contextlib.suppress(OSError), os.scandir(child) as c_entries:
+                            for ce in c_entries:
+                                try:
+                                    cst = ce.stat(follow_symlinks=False)
+                                except OSError:
+                                    continue
+                                if (stat.S_ISREG(cst.st_mode) and cst.st_uid == uid
+                                        and now - cst.st_mtime >= min_node_cache_age_s
+                                        and ce.path not in held_set):
+                                    stale_bytes += cst.st_size
+                                    stale_files += 1
+                        if stale_files > 0:
+                            items.append(("node-cache-files", child, stale_bytes))
+        # Abandoned Claude Code /tmp/claude-<uid>/-<project>/<uuid> scratchpad/task dirs (never ~/.claude).
+        claude_root = tmp_dir / f"claude-{uid}"
+        try:
+            cr_st = claude_root.lstat()
+            cr_ok = stat.S_ISDIR(cr_st.st_mode) and not stat.S_ISLNK(cr_st.st_mode) and cr_st.st_uid == uid
+        except OSError:
+            cr_ok = False
+        if cr_ok:
+            with contextlib.suppress(OSError), os.scandir(claude_root) as proj_entries:
+                for proj_entry in proj_entries:
+                    if not proj_entry.name.startswith("-"):
                         continue
-                    items.append(("node-cache", child, size))
+                    proj = Path(proj_entry.path)
+                    try:
+                        pst = proj.lstat()
+                    except OSError:
+                        continue
+                    if not stat.S_ISDIR(pst.st_mode) or pst.st_uid != uid:
+                        continue
+                    with contextlib.suppress(OSError), os.scandir(proj) as sess_entries:
+                        for sess_entry in sess_entries:
+                            if not CLEAN_CLAUDE_UUID.fullmatch(sess_entry.name):
+                                continue
+                            sess = Path(sess_entry.path)
+                            try:
+                                sst = sess.lstat()
+                            except OSError:
+                                continue
+                            if not stat.S_ISDIR(sst.st_mode) or sst.st_uid != uid:
+                                continue
+                            if dir_has_live_socket(sess, live_sockets):
+                                continue
+                            size, latest = path_size_and_latest_mtime(sess)
+                            if now - latest < min_claude_tmp_age_s or path_is_held(sess, held):
+                                continue
+                            items.append(("claude-tmp", sess, size))
 
     if not git_is_running():
         roots = [home / name for name in CLEAN_CODE_ROOTS]
@@ -1649,9 +1717,10 @@ def clean(args: argparse.Namespace) -> None:
         print("Nothing to clean.")
         return
     for kind, path, size in items:
-        print(f"{kind:13} {format_bytes(size):>10}  {path}")
+        label = f"{path} (stale files)" if kind == "node-cache-files" else str(path)
+        print(f"{kind:16} {format_bytes(size):>10}  {label}")
     for cmd in cache_cmds:
-        print(f"{'cache-prune':13} {'':>10}  {' '.join(cmd)}")
+        print(f"{'cache-prune':16} {'':>10}  {' '.join(cmd)}")
     if not args.apply:
         print(f"\nDry run: {len(items)} item(s), {format_bytes(total)} reclaimable. Re-run with --apply to remove.")
         return
@@ -1666,16 +1735,36 @@ def clean(args: argparse.Namespace) -> None:
                 continue
             now = time.time()
             held = open_user_paths()
-            if kind in ("tmp", "node-cache"):
+            held_set = set(held)
+            if kind in ("tmp", "node-cache", "claude-tmp"):
+                if kind == "claude-tmp":
+                    anc_ok = True
+                    for anc in (path.parent, path.parent.parent):
+                        ast = anc.lstat()
+                        if stat.S_ISLNK(ast.st_mode) or not stat.S_ISDIR(ast.st_mode) or ast.st_uid != uid:
+                            anc_ok = False
+                            break
+                    if not anc_ok:
+                        print(f"Skipped {path}: parent changed")
+                        skipped += 1
+                        continue
+                if kind == "node-cache":
+                    pst = path.parent.lstat()
+                    if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
+                        print(f"Skipped {path}: parent changed")
+                        skipped += 1
+                        continue
                 if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
                     print(f"Skipped {path}: no longer an owned directory")
                     skipped += 1
                     continue
-                if kind == "tmp" and dir_has_live_socket(path):
+                if kind in ("tmp", "claude-tmp") and dir_has_live_socket(path):
                     print(f"Skipped {path}: live Unix socket")
                     skipped += 1
                     continue
-                min_age = CLEAN_MIN_NODE_CACHE_AGE_S if kind == "node-cache" else CLEAN_MIN_TMP_AGE_S
+                min_age = (CLEAN_MIN_CLAUDE_TMP_AGE_S if kind == "claude-tmp"
+                           else CLEAN_MIN_NODE_CACHE_AGE_S if kind == "node-cache"
+                           else CLEAN_MIN_TMP_AGE_S)
                 _, latest = path_size_and_latest_mtime(path)
                 if now - latest < min_age:
                     print(f"Skipped {path}: modified recently")
@@ -1686,6 +1775,59 @@ def clean(args: argparse.Namespace) -> None:
                     skipped += 1
                     continue
                 shutil.rmtree(path)
+                removed += 1
+                freed += size
+            elif kind == "node-cache-files":
+                pst = path.parent.lstat()
+                if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
+                    print(f"Skipped {path}: parent changed")
+                    skipped += 1
+                    continue
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+                    print(f"Skipped {path}: no longer an owned directory")
+                    skipped += 1
+                    continue
+                if str(path) in held_set:
+                    print(f"Skipped {path}: in use by a running process")
+                    skipped += 1
+                    continue
+                dir_removed = 0
+                dir_freed = 0
+                with os.scandir(path) as c_entries:
+                    for ce in c_entries:
+                        try:
+                            cst = ce.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        if (stat.S_ISREG(cst.st_mode) and cst.st_uid == uid
+                                and now - cst.st_mtime >= CLEAN_MIN_NODE_CACHE_AGE_S
+                                and ce.path not in held_set):
+                            with contextlib.suppress(FileNotFoundError):
+                                os.unlink(ce.path)
+                                dir_removed += 1
+                                dir_freed += cst.st_size
+                if dir_removed > 0:
+                    removed += 1
+                    freed += dir_freed
+                else:
+                    print(f"Skipped {path}: no stale files left")
+                    skipped += 1
+            elif kind == "tmp-file":
+                if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+                    print(f"Skipped {path}: no longer an owned regular file")
+                    skipped += 1
+                    continue
+                if now - st.st_mtime < CLEAN_MIN_TMP_AGE_S:
+                    print(f"Skipped {path}: modified recently")
+                    skipped += 1
+                    continue
+                if str(path) in held_set:
+                    print(f"Skipped {path}: in use by a running process")
+                    skipped += 1
+                    continue
+                path.unlink()
+                removed += 1
+                freed += size
             else:
                 if git_is_running():
                     print(f"Skipped {path}: git started running")
@@ -1705,8 +1847,8 @@ def clean(args: argparse.Namespace) -> None:
                     skipped += 1
                     continue
                 path.unlink()
-            removed += 1
-            freed += size
+                removed += 1
+                freed += size
         except OSError as error:
             failed.append(f"{path}: {error.strerror or error}")
     for cmd in cache_cmds:

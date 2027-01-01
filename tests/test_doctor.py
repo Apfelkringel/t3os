@@ -537,13 +537,32 @@ class DiskMountTests(unittest.TestCase):
     def test_failed_filesystem_query_for_tmp_warns_instead_of_ok(self):
         box = object.__new__(doctor.Box)
         box.linux = True
-        for reply in ((1, "", "findmnt failed"), (None, "", "missing"), (0, "", ""), (1, "ext4 /tmp\n", "err")):
-            with self.subTest(reply=reply), mock.patch.object(doctor, "run", return_value=reply):
-                status, detail = doctor.limits_tmp(box)
-                self.assertEqual(status, doctor.WARN)
-                self.assertNotEqual(detail, "?")
-        with mock.patch.object(doctor, "run", return_value=(0, "ext4 /tmp\n", "")):
-            self.assertEqual(doctor.limits_tmp(box), (doctor.OK, "ext4"))
+        with tempfile.TemporaryDirectory() as empty_tmp, mock.patch.object(doctor, "TMP_DIR", Path(empty_tmp)):
+            for reply in ((1, "", "findmnt failed"), (None, "", "missing"), (0, "", ""), (1, "ext4 /tmp\n", "err")):
+                with self.subTest(reply=reply), mock.patch.object(doctor, "run", return_value=reply):
+                    status, detail = doctor.limits_tmp(box)
+                    self.assertEqual(status, doctor.WARN)
+                    self.assertNotEqual(detail, "?")
+            with mock.patch.object(doctor, "run", return_value=(0, "ext4 /tmp\n", "")):
+                self.assertEqual(doctor.limits_tmp(box), (doctor.OK, "ext4"))
+
+    def test_limits_tmp_warns_on_bloated_tmp(self):
+        box = object.__new__(doctor.Box)
+        box.linux = True
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            (root / "big.bin").write_bytes(b"x" * 2048)
+            with mock.patch.object(doctor, "TMP_DIR", root), \
+                    mock.patch.object(doctor, "run", return_value=(0, "ext4 /tmp\n", "")):
+                with mock.patch.object(doctor, "TMP_WARN_BYTES", 1024):
+                    status, detail = doctor.limits_tmp(box)
+                    self.assertEqual(status, doctor.WARN)
+                    self.assertIn("t3os clean", detail)
+                with mock.patch.object(doctor, "TMP_WARN_BYTES", 10**9), \
+                        mock.patch.object(doctor, "TMP_WARN_ENTRIES", 1):
+                    status, detail = doctor.limits_tmp(box)
+                    self.assertEqual(status, doctor.WARN)
+                    self.assertIn("1 entries", detail)
 
 
 class GitPackTests(unittest.TestCase):

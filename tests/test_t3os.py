@@ -1252,6 +1252,100 @@ class UpdateTests(CommandTests):
                 with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
                     self.assertEqual(t3os.any_process_running(("npm", "npx")), expected, ps_out)
 
+    def test_clean_reclaims_chrome_files_node_cache_files_and_old_claude_tmp_safely(self):
+        short_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="t3w3-")
+        self.addCleanup(short_tmp.cleanup)
+        tmp_dir = Path(short_tmp.name)
+        home = self.tmp / "home-w3"
+        home.mkdir()
+        uid = os.getuid()
+        old_2d = time.time() - 200000
+        old_4d = time.time() - 350000
+
+        # Stale regular Chrome/Chromium staging files, plus fresh, held, and symlinked ones
+        stale_crx = tmp_dir / ".com.google.Chrome.abc123"
+        stale_crx.write_bytes(b"c" * 1024)
+        os.utime(stale_crx, (old_2d, old_2d))
+        stale_chromium_file = tmp_dir / ".org.chromium.Chromium.def456"
+        stale_chromium_file.write_bytes(b"g" * 512)
+        os.utime(stale_chromium_file, (old_2d, old_2d))
+        fresh_crx = tmp_dir / ".com.google.Chrome.fresh1"
+        fresh_crx.write_bytes(b"f" * 128)
+        held_crx = tmp_dir / ".com.google.Chrome.held01"
+        held_crx.write_bytes(b"h" * 128)
+        os.utime(held_crx, (old_2d, old_2d))
+        sym_target = self.tmp / "keep-me.txt"
+        sym_target.write_text("safe")
+        sym_crx = tmp_dir / ".com.google.Chrome.symlink"
+        sym_crx.symlink_to(sym_target)
+
+        # Playwright download & Puppeteer profile dirs
+        pw_dl = tmp_dir / "playwright-download-abc"
+        pw_dl.mkdir()
+        (pw_dl / "file.bin").write_bytes(b"d" * 2048)
+        os.utime(pw_dl / "file.bin", (old_2d, old_2d))
+        os.utime(pw_dl, (old_2d, old_2d))
+        pup_dir = tmp_dir / "puppeteer_dev_profile-xyz"
+        pup_dir.mkdir()
+        os.utime(pup_dir, (old_2d, old_2d))
+
+        # Active node-compile-cache dir with mix of stale, fresh, and held files
+        nc_dir = tmp_dir / "node-compile-cache/v26.15.1-active"
+        nc_dir.mkdir(parents=True)
+        nc_stale = nc_dir / "old.cache"
+        nc_stale.write_bytes(b"o" * 4096)
+        os.utime(nc_stale, (old_2d, old_2d))
+        nc_held = nc_dir / "held.cache"
+        nc_held.write_bytes(b"h" * 1024)
+        os.utime(nc_held, (old_2d, old_2d))
+        nc_fresh = nc_dir / "fresh.cache"
+        nc_fresh.write_bytes(b"f" * 1024)
+
+        # /tmp/claude-<uid>: clean only old closed UUID dirs under -<project>, never bundled-skills or active/recent/held
+        claude_root = tmp_dir / f"claude-{uid}"
+        bundled = claude_root / "bundled-skills"
+        bundled.mkdir(parents=True)
+        (bundled / "skill.md").write_text("keep")
+        os.utime(bundled / "skill.md", (old_4d, old_4d))
+        os.utime(bundled, (old_4d, old_4d))
+        proj = claude_root / "-home-user-Code-demo"
+        old_uuid = proj / "11111111-2222-3333-4444-555555555555"
+        (old_uuid / "scratchpad").mkdir(parents=True)
+        (old_uuid / "scratchpad/out.bin").write_bytes(b"s" * 8192)
+        os.utime(old_uuid / "scratchpad/out.bin", (old_4d, old_4d))
+        os.utime(old_uuid / "scratchpad", (old_4d, old_4d))
+        os.utime(old_uuid, (old_4d, old_4d))
+        recent_uuid = proj / "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        recent_uuid.mkdir(parents=True)
+        os.utime(recent_uuid, (old_2d, old_2d))  # 2d < 3d threshold: must stay
+        held_uuid = proj / "99999999-8888-7777-6666-555555555555"
+        held_uuid.mkdir(parents=True)
+        os.utime(held_uuid, (old_4d, old_4d))
+        non_uuid = proj / "not-a-uuid"
+        non_uuid.mkdir(parents=True)
+        os.utime(non_uuid, (old_4d, old_4d))
+
+        held_list = [str(held_crx), str(nc_held), str(held_uuid / "tasks/run.output")]
+        with mock.patch.dict(os.environ, {"T3CODE_HOME": str(home / ".t3")}), \
+                mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
+                mock.patch.object(t3os.Path, "home", return_value=home), \
+                mock.patch.object(t3os, "open_user_paths", return_value=held_list), \
+                mock.patch.object(t3os, "git_is_running", return_value=False):
+            code, out = self.run_command("clean")
+            self.assertEqual(code, 0, out)
+            self.assertIn("node-cache-files", out)
+            self.assertIn("claude-tmp", out)
+            self.assertIn("tmp-file", out)
+
+            code, out = self.run_command("clean", "--apply")
+            self.assertEqual(code, 0, out)
+            self.assertIn("Removed 6 item(s)", out)
+            for gone in (stale_crx, stale_chromium_file, pw_dl, pup_dir, nc_stale, old_uuid):
+                self.assertFalse(gone.exists(), gone)
+            for kept in (fresh_crx, held_crx, sym_crx, sym_target, nc_dir, nc_held, nc_fresh,
+                         claude_root, bundled / "skill.md", recent_uuid, held_uuid, non_uuid):
+                self.assertTrue(kept.exists() or kept.is_symlink(), kept)
+
     def test_browser_start_status_url_and_stop(self):
         fake = self.tmp / "browserbin"
         fake.mkdir()

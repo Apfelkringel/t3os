@@ -303,6 +303,12 @@ class FileTests(unittest.TestCase):
             pw_artifacts = Path(tmp, "tmp/playwright-artifacts-abc/trace.zip")
             pw_artifacts.parent.mkdir(parents=True)
             pw_artifacts.touch()
+            pw_download = Path(tmp, "tmp/playwright-download-abc/file.bin")
+            pw_download.parent.mkdir(parents=True)
+            pw_download.touch()
+            pup_profile = Path(tmp, "tmp/puppeteer_dev_profile-abc/cache")
+            pup_profile.parent.mkdir(parents=True)
+            pup_profile.touch()
             pw_work = Path(tmp, "tmp/playwright-work/notes.txt")
             pw_work.parent.mkdir(parents=True)
             pw_work.write_text("keep me")
@@ -312,9 +318,11 @@ class FileTests(unittest.TestCase):
                             ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf"], check=True)
             self.assertTrue(scratch.exists())
             self.assertTrue(pw_artifacts.exists())
+            self.assertTrue(pw_download.exists())
+            self.assertTrue(pup_profile.exists())
             # Simulate elapsed age (systemd checks ctime too, which utime cannot backdate).
             aged = Path(tmp, "90-t3os-cleanup-aged.conf")
-            aged.write_text(re.sub(r"\b[127]d$", "0", (ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf").read_text(), flags=re.M))
+            aged.write_text(re.sub(r"\b\d+d$", "0", (ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf").read_text(), flags=re.M))
             subprocess.run(["systemd-tmpfiles", f"--root={tmp}", "--clean",
                             ROOT / "etc/tmpfiles.d/t3os-spaces.conf", aged], check=True)
             self.assertTrue((spaces / "ctl.sock").exists())
@@ -322,6 +330,8 @@ class FileTests(unittest.TestCase):
             self.assertTrue(pw_work.exists())
             self.assertFalse(scratch.exists())
             self.assertFalse(pw_artifacts.exists())
+            self.assertFalse(pw_download.exists())
+            self.assertFalse(pup_profile.exists())
 
     @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
     def test_a_job_in_tmux_does_not_get_the_agent_that_started_the_server(self):
