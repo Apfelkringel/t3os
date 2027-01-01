@@ -118,10 +118,11 @@ even if older release notes say to look in `managed_config.toml`.
   If a screen is in use, the old service cannot reserve a restart or the command fails,
   put the restart under `pending`. Never force it.
 - **Agent memory.** Before installing the two agent limits under `/etc/systemd/user`,
-  check the active `t3code-*.scope` and `app-t3code-agents-*.slice` units. Reloading
+  check the active `t3code-*.scope` units and `app-t3code.slice`. Reloading
   can lower limits on running jobs. If any are near or over the new limits, wait
   until the jobs finish. Keep local limits. After the reload, check `MemoryMax`
-  and `MemorySwapMax` with `systemctl --user show` on a new agent scope and its slice.
+  and `MemorySwapMax` with `systemctl --user show` on a new agent scope and
+  `app-t3code.slice`.
 - **Kernel packages.** After changing the t3os kernel source or pins, run
   `sudo apt-get update` and `apt-get -s --no-remove dist-upgrade`. For a PC using the
   NVIDIA modules in the setup guide, check that a new kernel gets matching modules

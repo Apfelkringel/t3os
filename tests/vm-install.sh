@@ -188,18 +188,25 @@ curl -fsS -m 10 --retry 5 --retry-all-errors "http://127.0.0.1:$t3_port/api/auth
 echo "== agent memory"
 box 'systemd-run --user --scope --quiet --property=Delegate=yes --property=OOMPolicy=continue \
   --slice=app-t3code-agents-123456789abc.slice --unit=t3code-check-12345678.scope python3 -' <<'PY' || fail "wrong agent memory limits"
+import subprocess
 from pathlib import Path
 
-scope = Path("/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip().split("::")[1])
+root = Path("/sys/fs/cgroup")
+scope = root / Path("/proc/self/cgroup").read_text().strip().split("::")[1].lstrip("/")
 ram = int(Path("/proc/meminfo").read_text().split()[1]) * 1024
 def limits(group):
     return tuple(int((group / name).read_text()) for name in ("memory.max", "memory.swap.max"))
 
 memory, swap = limits(scope)
-total, all_swap = limits(scope.parent)
-print("Memory and swap per scope:", memory, swap, "per server:", total, all_swap)
+agents = next(group for group in scope.parents if group.name == "app-t3code-agents.slice")
+total, all_swap = limits(agents.parent)
+print("Memory and swap per scope:", memory, swap, "all agents:", total, all_swap)
 assert 0 < 2 * memory < total < ram // 2
 assert 0 < swap < all_swap
+high = (agents / "memory.high").read_text().strip()
+assert high == "max" or total < int(high)
+server = subprocess.check_output(["systemctl", "--user", "show", "-p", "ControlGroup", "--value", "t3code.service"], text=True).strip()
+assert server and agents.parent not in (root / server.lstrip("/")).parents
 PY
 
 echo "== storage"
