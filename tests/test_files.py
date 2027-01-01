@@ -131,6 +131,41 @@ class FileTests(unittest.TestCase):
                 self.assertEqual((params / "shrinker_enabled").read_text().strip(), "Y")
                 self.assertEqual((params / "enabled").read_text().strip(), "Y")
 
+    def test_browser_service_binds_cdp_to_loopback_and_cleans_only_dead_locks(self):
+        unit = (ROOT / "etc/systemd/user/t3os-browser.service").read_text()
+        self.assertIn("--remote-debugging-address=127.0.0.1", unit)
+        self.assertIn("--remote-debugging-port=9222", unit)
+        self.assertIn("--user-data-dir=%h/.local/share/t3os/browser", unit)
+        self.assertRegex(unit, r"(?m)^MemoryMax=\S+$")
+        self.assertIn("t3os-browser.service", (STICK / "desktop.sh").read_text())
+        self.assertIn("t3os-browser.service", (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text())
+        [pre] = re.findall(r"^ExecStartPre=/bin/sh -c '(.*)'$", unit, flags=re.M)
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="t3b-") as tmp, socket.socket(socket.AF_UNIX) as x99:
+            base = Path(tmp)
+            x99_sock = base / "X99"
+            x99.bind(str(x99_sock))
+            prof = base / ".local/share/t3os/browser"
+            prof.mkdir(parents=True)
+            real_sock = base / "live.sock"
+            real_sock.touch()
+            (prof / "SingletonSocket").symlink_to(real_sock)
+            (prof / "SingletonLock").write_text("box-1")
+            proc_unix = base / "unix"
+            # When SingletonSocket is listed in /proc/net/unix, locks stay untouched.
+            proc_unix.write_text(f"Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 10000 1 1 99 {real_sock.resolve()}\n")
+            cmd = (pre.replace("$$", "$")
+                   .replace("%h", str(base))
+                   .replace("/tmp/.X11-unix/X99", str(x99_sock))
+                   .replace("/proc/net/unix", str(proc_unix)))
+            subprocess.run(["sh", "-c", cmd], check=True)
+            self.assertTrue((prof / "SingletonLock").exists())
+            self.assertEqual(prof.stat().st_mode & 0o777, 0o700)
+            # When /proc/net/unix does not list the socket, stale locks are cleared.
+            proc_unix.write_text("Num RefCount Protocol Flags Type St Inode Path\n")
+            subprocess.run(["sh", "-c", cmd], check=True)
+            self.assertFalse((prof / "SingletonLock").exists())
+            self.assertFalse((prof / "SingletonSocket").is_symlink())
+
     def test_the_login_screen_leaves_the_file_of_ubuntu_alone(self):
         """/etc/issue is a config file of base-files. When we change it, its next version stops apt with a question."""
         ours = [path for path in [STICK / "late.sh", *ROOT.rglob("*")] if path.is_file() and
@@ -140,7 +175,7 @@ class FileTests(unittest.TestCase):
     def test_the_screen_services_run_only_in_the_account_of_t3os(self):
         me = pwd.getpwuid(os.getuid()).pw_name
         other = next(user.pw_name for user in pwd.getpwall() if user.pw_name != me)
-        for unit in ("display", "wm", "panel", "spaced"):
+        for unit in ("display", "wm", "panel", "spaced", "browser"):
             text = (ROOT / f"etc/systemd/user/t3os-{unit}.service").read_text()
             [script] = re.findall(r"^ExecCondition=/bin/sh -c '(.*)'$", text, re.M)
             for owner, runs in ((f"T3OS_USER={me}\n", True), (f"T3OS_USER={other}\n", False),

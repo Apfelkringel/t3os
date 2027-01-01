@@ -129,6 +129,7 @@ Your agents use it, and you can too: `ssh t3os t3os info`.
 | `t3os info` | Version, updates and hardware of this PC, and if a newer release is out |
 | `t3os guide catches` | [Known catches](../README.md#known-catches) from the newest release. It also works offline |
 | `t3os run ...` | Start, list, inspect logs and stop supervised background jobs (`systemd-run --user`) |
+| `t3os browser ...` | Start, inspect and stop the persistent signed-in CDP browser on `127.0.0.1:9222` |
 | `t3os clean [--apply]` | Show or remove abandoned `/tmp` test/browser scratch and stale Git locks (never chat history) |
 | `t3os feedback --help` | How to write a report about t3os. It is sent only after you say yes |
 | `t3os update` | What a newer release changes, and how an agent applies it |

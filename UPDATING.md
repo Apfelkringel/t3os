@@ -142,6 +142,13 @@ even if older release notes say to look in `managed_config.toml`.
   to `/etc/t3os/AGENTS.md` (and into `$T3CODE_HOME/userdata/providers/antigravity/*/config/plugins/t3os-box`,
   defaulting `T3CODE_HOME` to `~/.t3`). `stick/desktop.sh` does this automatically. Check
   `t3os doctor` (`screen.desktop-mcp`, `screen.agent-shell` and `manifest.linked`).
+- **Wi-Fi power save, SSH tuning and persistent CDP browser.** Install
+  `etc/modprobe.d/90-t3os-iwlwifi.conf`, `etc/ssh/sshd_config.d/10-t3os-tuning.conf`, and
+  `etc/systemd/user/t3os-browser.service`. Check `sudo sshd -t` before `sudo systemctl reload ssh`.
+  Run `systemctl --user daemon-reload` and `t3os browser start` if you want the persistent
+  signed-in Chrome on `127.0.0.1:9222`. Intel Wi-Fi (`iwlmvm power_scheme=1`) activates on the
+  next reboot (put under `pending`; never bounce Wi-Fi over SSH). Check `t3os browser status`
+  and `t3os doctor` (`screen.agent-browser` and `boot.wifi`).
 
 **Never do these:**
 

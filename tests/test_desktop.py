@@ -194,7 +194,7 @@ systemctl() {
     return "$status"
 }
 """
-        units = [f"t3os-{name}.service" for name in ("display", "wm", "panel", "spaced")]
+        units = [f"t3os-{name}.service" for name in ("display", "wm", "panel", "spaced", "browser")]
 
         def run(root, command, status=0):
             return subprocess.run(["bash", "-ec", 'one_apt() { "$@"; }\n' + command], cwd=root,

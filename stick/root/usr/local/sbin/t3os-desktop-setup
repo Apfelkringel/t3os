@@ -142,7 +142,7 @@ fi
 # First boot and desktop.sh request the defaults. Updates keep local service choices.
 if [[ ${1:-} == --enable-services ]]; then
   systemctl --global enable t3os-display.service t3os-wm.service t3os-panel.service \
-    t3os-spaced.service
+    t3os-spaced.service t3os-browser.service
 fi
 # Google Chrome, for real sign-ins. Its package adds Google's apt repo for updates.
 # Last, so a network that blocks Google still gets everything else.

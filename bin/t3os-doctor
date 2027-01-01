@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,7 +95,7 @@ DEV_SERVER = re.compile(r"((?:^|[\s/])vite(?:\.js|@\S+)?(?=\s|$)|\b(?:vite-plus/
                         r"(pnpm|npm|bun|yarn) (run )?dev|http\.server|serve -))(?!\S*\.log\b)")  # not `tail -f vite.log`
 CODE_ROOTS = ("code", "Code", "src", "projects", "work", "Developer")
 # Goals that t3os has not built yet. A healthy t3os box must not fail them.
-NOT_BUILT = {"sandbox.snapshots", "screen.agent-browser"}
+NOT_BUILT = {"sandbox.snapshots"}
 SSH_TIMEOUT = 8
 HOST_TIMEOUT = 75
 
@@ -911,11 +912,31 @@ def screen_browser(box: Box) -> Result:
 
 @check("screen", "agent-browser")
 def screen_agent_browser(box: Box) -> Result:
+    if box.linux:
+        for line in run(["ss", "-ltnH"])[1].splitlines():
+            fields = line.split()
+            if len(fields) < 4:
+                continue
+            host, sep, port = fields[3].rpartition(":")
+            if sep and port == str(CDP_PORT) and not loopback_host(host):
+                return FAIL, f"CDP on port {CDP_PORT} listens outside loopback ({host})"
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=2) as reply:
+            if reply.status == 200:
+                data = json.loads(reply.read(65536).decode("utf-8", errors="replace"))
+                if isinstance(data, dict) and ("Browser" in data or "webSocketDebuggerUrl" in data):
+                    browser = str(data.get("Browser") or "").strip()
+                    suffix = f" ({browser})" if browser else ""
+                    return OK, f"CDP on 127.0.0.1:{CDP_PORT}{suffix}"
+        return WARN, f"port {CDP_PORT} answered, but not with CDP /json/version"
+    except (OSError, ValueError):
+        pass
     try:
         with socket.create_connection(("127.0.0.1", CDP_PORT), timeout=2):
-            return OK, f"CDP on 127.0.0.1:{CDP_PORT}"
+            return WARN, f"port {CDP_PORT} is open, but did not answer CDP /json/version"
     except OSError:
-        return WARN, "no persistent agent browser (CDP on :9222), so no signed-in sessions"
+        return WARN, f"no persistent agent browser (CDP on :{CDP_PORT}); run: t3os browser start"
 
 
 def loopback_host(host: str) -> bool:

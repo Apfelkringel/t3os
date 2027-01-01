@@ -326,6 +326,53 @@ class VncTests(unittest.TestCase):
             self.assertIn("outside loopback and tailnet on 5999", detail)
             self.assertIn("stick/desktop.sh", detail)
 
+    def test_screen_agent_browser_verifies_cdp_json_and_blocks_external_exposure(self):
+        import http.server
+        import threading
+
+        box = mock.Mock(linux=True)
+        # External exposure on Linux must FAIL immediately.
+        with mock.patch.object(doctor, "run", return_value=(0, f"LISTEN 0 5 0.0.0.0:{doctor.CDP_PORT} 0.0.0.0:*\n", "")):
+            status, detail = doctor.screen_agent_browser(box)
+            self.assertEqual(status, doctor.FAIL)
+            self.assertIn("outside loopback", detail)
+
+        payload = {"data": {"Browser": "Chrome/159.0", "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/browser/1"}}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(payload["data"]).encode())
+
+            def log_message(self, *_):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        with mock.patch.object(doctor, "CDP_PORT", port), \
+                mock.patch.object(doctor, "run", return_value=(0, f"LISTEN 0 5 127.0.0.1:{port} 0.0.0.0:*\n", "")):
+            status, detail = doctor.screen_agent_browser(box)
+            self.assertEqual(status, doctor.OK)
+            self.assertIn("Chrome/159.0", detail)
+
+            # Non-CDP JSON on the port warns instead of reporting OK.
+            payload["data"] = {"ok": True}
+            self.assertEqual(doctor.screen_agent_browser(box)[0], doctor.WARN)
+
+        srv.shutdown()
+        srv.server_close()
+        with mock.patch.object(doctor, "CDP_PORT", port), \
+                mock.patch.object(doctor, "run", return_value=(0, "", "")):
+            status, detail = doctor.screen_agent_browser(box)
+            self.assertEqual(status, doctor.WARN)
+            self.assertIn("t3os browser start", detail)
+
 
 class OomTests(unittest.TestCase):
     def test_oomd_query_failure_warns_but_an_empty_journal_is_ok(self):

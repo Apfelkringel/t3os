@@ -4,6 +4,7 @@
   t3os info              version, updates and hardware of this PC
   t3os guide [topic]     known problems and what to do, from the newest release
   t3os run ...           start, inspect and stop supervised background jobs
+  t3os browser ...       start, inspect and stop the persistent CDP agent browser
   t3os clean [--apply]   find and remove abandoned /tmp scratch and stale git locks
   t3os feedback ...      draft a report about t3os. It is sent only after a yes
   t3os update ...        what a newer release changes, and the record of an update
@@ -50,6 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlencode
+import urllib.request
 
 GITHUB = "https://github.com/pingdotgg/t3os/releases"
 INGEST = "https://ingest.t3.codes/v2/events"
@@ -68,6 +70,8 @@ DRAFTS = Path.home() / ".local/state/t3os/feedback"
 RUNS = Path.home() / ".local/state/t3os/runs"
 RUN_PREFIX = "t3os-run-"
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
+BROWSER_UNIT = "t3os-browser.service"
+BROWSER_CDP_URL = "http://127.0.0.1:9222"
 CLEAN_TMP = Path("/tmp")
 CLEAN_PREFIXES = (
     "pytest-of-",
@@ -1186,6 +1190,86 @@ def run_command(args: argparse.Namespace) -> None:
     {"start": run_start, "list": run_list, "logs": run_logs, "stop": run_stop}[args.action](args)
 
 
+# ---------------------------------------------------------------- browser
+
+
+def cdp_json(path: str, timeout: float = 2.0):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(f"{BROWSER_CDP_URL}{path}", timeout=timeout) as reply:
+        if reply.status != 200:
+            return None
+        return json.loads(reply.read(65536).decode("utf-8", errors="replace"))
+
+
+def browser_cdp_version(timeout: float = 2.0) -> Optional[dict]:
+    try:
+        data = cdp_json("/json/version", timeout=timeout)
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and ("webSocketDebuggerUrl" in data or "Browser" in data):
+        return data
+    return None
+
+
+def browser_start(_: argparse.Namespace) -> None:
+    if not shutil.which("systemctl"):
+        raise Stop("`t3os browser` needs systemctl (Linux user services).")
+    proc = subprocess.run(["systemctl", "--user", "enable", "--now", BROWSER_UNIT],
+                          capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        raise Stop(proc.stderr.strip() or f"systemctl failed with exit {proc.returncode}")
+    deadline = time.monotonic() + 15
+    info_data = None
+    while time.monotonic() < deadline:
+        info_data = browser_cdp_version(timeout=1.5)
+        if info_data:
+            break
+        time.sleep(0.3)
+    if not info_data:
+        raise Stop(f"{BROWSER_UNIT} started, but CDP did not answer on {BROWSER_CDP_URL}/json/version within 15s.")
+    print(f"CDP: {BROWSER_CDP_URL}")
+    if info_data.get("Browser"):
+        print(f"Browser: {info_data['Browser']}")
+    if info_data.get("webSocketDebuggerUrl"):
+        print(f"WebSocket: {info_data['webSocketDebuggerUrl']}")
+
+
+def browser_stop(_: argparse.Namespace) -> None:
+    if not shutil.which("systemctl"):
+        raise Stop("`t3os browser` needs systemctl (Linux user services).")
+    proc = subprocess.run(["systemctl", "--user", "stop", BROWSER_UNIT],
+                          capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        raise Stop(proc.stderr.strip() or f"systemctl failed with exit {proc.returncode}")
+    print("Stopped persistent agent browser (profile kept in ~/.local/share/t3os/browser).")
+
+
+def browser_status(_: argparse.Namespace) -> None:
+    info_data = browser_cdp_version(timeout=2.0)
+    if not info_data:
+        print("stopped")
+        return
+    tabs = ""
+    try:
+        pages = cdp_json("/json/list", timeout=2.0)
+        if isinstance(pages, list):
+            tabs = f"  tabs={len(pages)}"
+    except (OSError, ValueError):
+        pass
+    browser_name = info_data.get("Browser", "Chrome")
+    print(f"running  {BROWSER_CDP_URL}  {browser_name}{tabs}")
+
+
+def browser_url(_: argparse.Namespace) -> None:
+    if not browser_cdp_version(timeout=2.0):
+        raise Stop("Persistent agent browser is not running. Start it with: t3os browser start")
+    print(BROWSER_CDP_URL)
+
+
+def browser_command(args: argparse.Namespace) -> None:
+    {"start": browser_start, "stop": browser_stop, "status": browser_status, "url": browser_url}[args.action](args)
+
+
 # ------------------------------------------------------------------ clean
 
 
@@ -1533,12 +1617,23 @@ def parse(argv: List[str]) -> argparse.Namespace:
     one.add_argument("--all", action="store_true", help="stop all t3os run jobs")
     sub.set_defaults(run=run_command)
 
+    sub = verbs.add_parser("browser", help="start, inspect and stop the persistent CDP agent browser",
+                           description="Manage the persistent signed-in Chrome browser on :99 with loopback-only "
+                                       "CDP on http://127.0.0.1:9222 (profile in ~/.local/share/t3os/browser).")
+    browser_actions = sub.add_subparsers(dest="action", metavar="<action>", required=True)
+    browser_actions.add_parser("start", help="enable and start the persistent agent browser")
+    browser_actions.add_parser("stop", help="stop the persistent agent browser (keeps signed-in profile)")
+    browser_actions.add_parser("status", help="show whether CDP is answering and open tab count")
+    browser_actions.add_parser("url", help="print http://127.0.0.1:9222 when running (exit 1 if stopped)")
+    sub.set_defaults(run=browser_command)
+
     sub = verbs.add_parser("clean", help="find and remove abandoned /tmp scratch and stale git locks",
                            description="Dry run by default. Scans only abandoned user-owned /tmp scratch folders "
-                                       "(pytest, playwright, chromium, t3os-doctor) not held by running processes, "
-                                       "plus stale git tmp_pack and index.lock files. Never touches chat or session history.")
+                                       "(pytest, playwright, chromium, dead Chrome sockets, old node compile cache, t3os-doctor) "
+                                       "not held by running processes, plus stale git tmp_pack and index.lock files. "
+                                       "Never touches chat or session history.")
     sub.add_argument("--apply", action="store_true", help="actually delete the listed items")
-    sub.add_argument("--caches", action="store_true", help="also prune uv and pnpm package caches")
+    sub.add_argument("--caches", action="store_true", help="also prune uv, pnpm and npm package caches")
     sub.set_defaults(run=clean)
 
     sub = verbs.add_parser("feedback", help="draft a report about t3os, send it after a yes",

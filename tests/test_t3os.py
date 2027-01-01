@@ -1234,6 +1234,72 @@ class UpdateTests(CommandTests):
                 self.assertTrue(race_lock.exists())
                 self.assertTrue(race_pack.exists())
 
+    def test_browser_start_status_url_and_stop(self):
+        fake = self.tmp / "browserbin"
+        fake.mkdir()
+        ctl_log = self.tmp / "browser-ctl.log"
+        (fake / "systemctl").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >>"$CTL_LOG"\n')
+        (fake / "systemctl").chmod(0o755)
+
+        class CdpHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/json/version":
+                    body = json.dumps({"Browser": "Chrome/159.0", "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/browser/1"}).encode()
+                elif self.path == "/json/list":
+                    body = json.dumps([{"id": "1"}, {"id": "2"}]).encode()
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CdpHandler)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        env = {"PATH": f"{fake}:{os.environ['PATH']}", "CTL_LOG": str(ctl_log)}
+        with mock.patch.object(t3os, "BROWSER_CDP_URL", f"http://127.0.0.1:{port}"), \
+                mock.patch.dict(os.environ, env):
+            code, out = self.run_command("browser", "start")
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"CDP: http://127.0.0.1:{port}", out)
+            self.assertIn("Chrome/159.0", out)
+            self.assertIn("--user enable --now t3os-browser.service", ctl_log.read_text())
+
+            code, out = self.run_command("browser", "status")
+            self.assertEqual(code, 0, out)
+            self.assertIn("running", out)
+            self.assertIn("tabs=2", out)
+
+            code, out = self.run_command("browser", "url")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out.strip(), f"http://127.0.0.1:{port}")
+
+            ctl_log.write_text("")
+            code, out = self.run_command("browser", "stop")
+            self.assertEqual(code, 0, out)
+            self.assertIn("--user stop t3os-browser.service", ctl_log.read_text())
+
+        # When CDP is stopped, status reports stopped and url exits 1.
+        srv.shutdown()
+        srv.server_close()
+        with mock.patch.object(t3os, "BROWSER_CDP_URL", f"http://127.0.0.1:{port}"):
+            code, out = self.run_command("browser", "status")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out.strip(), "stopped")
+            code, out = self.run_command("browser", "url")
+            self.assertEqual(code, 1)
+            self.assertIn("t3os browser start", out)
+
 
 class DoctorTests(unittest.TestCase):
     def test_local_probe_has_what_ssh_gives(self):
