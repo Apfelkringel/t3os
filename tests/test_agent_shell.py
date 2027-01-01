@@ -183,3 +183,46 @@ class AgentShellTests(unittest.TestCase):
                             env -u DISPLAY T3OS_AGENT=codex CODEX_THREAD_ID=inner bash -c 'echo "${DISPLAY-unset}"'
                             """], text=True, stdin=subprocess.DEVNULL, env=env)
                         self.assertEqual(out.split(), [parent, "unset", ":380", nested])
+
+    def test_antigravity_environment_and_login_profile_wire_agent_shell(self):
+        env_dropin = (ROOT / "etc/environment.d/90-t3os-agent-shell.conf").read_text()
+        self.assertIn(f"BASH_ENV={HOOK}", env_dropin.splitlines())
+        profile_src = (ROOT / "etc/profile.d/90-t3os-agent-shell.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as x:
+            base = Path(tmp)
+            hook = base / "agent-shell.sh"
+            hook.write_text((ROOT / HOOK[1:]).read_text().replace("/tmp/", tmp + "/"))
+            prof = base / "profile.sh"
+            prof.write_text(profile_src.replace(HOOK, str(hook)))
+            by_key = base / "t3os-spaces/by-key"
+            by_key.mkdir(parents=True)
+            (by_key / "ag-session").write_text(":101\n")
+            (base / ".X11-unix").mkdir()
+            x.bind(str(base / ".X11-unix/X101"))
+
+            # POSIX sh sources profile.d cleanly without running Bash-only syntax.
+            out_sh = subprocess.check_output(
+                ["sh", "-ec", f'. "{prof}"; echo "${{DISPLAY-unset}}"'],
+                env={"PATH": "/usr/bin:/bin", "DISPLAY": ":99", "ANTIGRAVITY_CONVERSATION_ID": "ag-session"},
+                text=True, stdin=subprocess.DEVNULL,
+            ).strip()
+            self.assertEqual(out_sh, ":99")
+
+            # Bash login shell sourcing profile.d binds Antigravity's private screen without BASH_ENV.
+            out_bash = subprocess.check_output(
+                ["bash", "-ec", f'. "{prof}"; echo "${{DISPLAY-unset}}"'],
+                env={"PATH": "/usr/bin:/bin", "DISPLAY": ":99", "ANTIGRAVITY_CONVERSATION_ID": "ag-session"},
+                text=True, stdin=subprocess.DEVNULL,
+            ).strip()
+            self.assertEqual(out_bash, ":101")
+
+            # Non-login Bash inherits BASH_ENV parsed from 90-t3os-agent-shell.conf.
+            parsed = dict(line.split("=", 1) for line in env_dropin.splitlines()
+                          if line.strip() and not line.lstrip().startswith("#"))
+            out_env = subprocess.check_output(
+                ["bash", "-ec", 'echo "${DISPLAY-unset}"'],
+                env={"PATH": "/usr/bin:/bin", "DISPLAY": ":99", "ANTIGRAVITY_CONVERSATION_ID": "ag-session",
+                     "BASH_ENV": parsed["BASH_ENV"].replace(HOOK, str(hook))},
+                text=True, stdin=subprocess.DEVNULL,
+            ).strip()
+            self.assertEqual(out_env, ":101")

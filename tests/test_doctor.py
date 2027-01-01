@@ -109,13 +109,14 @@ class TimeTests(unittest.TestCase):
 
 
 class DnsTests(unittest.TestCase):
-    def test_resolved_fallback_parser_tracks_section_and_resets(self):
-        self.assertFalse(doctor.resolved_has_fallback("[Resolve]\n#FallbackDNS=1.1.1.1\n"))
-        self.assertFalse(doctor.resolved_has_fallback("[Other]\nFallbackDNS=1.1.1.1\n"))
-        self.assertFalse(doctor.resolved_has_fallback("[Resolve]\nFallbackDNS=1.1.1.1\nFallbackDNS=\n"))
-        self.assertTrue(doctor.resolved_has_fallback("[Resolve]\nFallbackDNS=1.1.1.1 9.9.9.9\n"))
+    def test_resolved_dns_parser_tracks_section_and_resets(self):
+        self.assertFalse(doctor.resolved_has_resilient_dns("[Resolve]\n#DNS=1.1.1.1\n"))
+        self.assertFalse(doctor.resolved_has_resilient_dns("[Resolve]\nFallbackDNS=1.1.1.1\n"))
+        self.assertFalse(doctor.resolved_has_resilient_dns("[Other]\nDNS=1.1.1.1\n"))
+        self.assertFalse(doctor.resolved_has_resilient_dns("[Resolve]\nDNS=1.1.1.1\nDNS=\n"))
+        self.assertTrue(doctor.resolved_has_resilient_dns("[Resolve]\nDNS=1.1.1.1 9.9.9.9\n"))
 
-    def test_boot_dns_checks_resolution_and_t3os_fallback(self):
+    def test_boot_dns_checks_resolution_and_t3os_global_dns(self):
         box = mock.Mock(linux=True, env={})
         with mock.patch.object(doctor, "run", side_effect=[(1, "", "err"), (1, "", "err")]):
             self.assertEqual(doctor.boot_dns(box)[0], doctor.WARN)
@@ -123,12 +124,12 @@ class DnsTests(unittest.TestCase):
             manifest = Path(tmp, "AGENTS.md")
             manifest.write_text("box")
             with mock.patch.object(doctor, "MANIFEST", manifest), \
-                    mock.patch.object(doctor, "run", side_effect=[(0, "ok\n", ""), (0, "[Resolve]\n", "")]):
+                    mock.patch.object(doctor, "run", side_effect=[(0, "ok\n", ""), (0, "[Resolve]\nFallbackDNS=1.1.1.1\n", "")]):
                 status, detail = doctor.boot_dns(box)
                 self.assertEqual(status, doctor.WARN)
-                self.assertIn("FallbackDNS", detail)
+                self.assertIn("DNS=", detail)
             with mock.patch.object(doctor, "MANIFEST", manifest), \
-                    mock.patch.object(doctor, "run", side_effect=[(0, "ok\n", ""), (0, "[Resolve]\nFallbackDNS=1.1.1.1\n", "")]):
+                    mock.patch.object(doctor, "run", side_effect=[(0, "ok\n", ""), (0, "[Resolve]\nDNS=1.1.1.1\n", "")]):
                 self.assertEqual(doctor.boot_dns(box), (doctor.OK, "github.com resolved"))
 
 
@@ -1000,6 +1001,33 @@ class ParserTests(unittest.TestCase):
 
                 self.assertEqual(doctor.screen_desktop_mcp(box), (doctor.OK, "Claude Code, Codex and Antigravity"))
                 self.assertEqual(doctor.manifest_linked(box), (doctor.OK, ""))
+
+                # screen.agent-shell checks Antigravity BASH_ENV + profile.d + live T3 env.
+                claude_cfg = json.dumps({"hooks": {"SessionStart": [{"hooks": [
+                    {"type": "command", "command": f"echo '. {doctor.AGENT_SHELL}' >> \"$CLAUDE_ENV_FILE\""}
+                ]}]}})
+                (home / "claude-managed/managed-settings.json").write_text(claude_cfg)
+                (home / "codex-managed").write_text(
+                    f'[features]\nshell_snapshot = false\n[shell_environment_policy.set]\n'
+                    f'BASH_ENV = "{doctor.AGENT_SHELL}"\nT3OS_AGENT = "codex"\n'
+                )
+                env_dropin = home / "90-t3os-agent-shell.conf"
+                prof_dropin = home / "90-t3os-agent-shell.sh"
+                box.plain = {}
+                box.t3_env = ["PATH=/usr/bin"]
+                with mock.patch.object(doctor.os.path, "isfile", return_value=True), \
+                        mock.patch.object(doctor, "AGENT_ENV_DROPIN", env_dropin), \
+                        mock.patch.object(doctor, "AGENT_PROFILE_DROPIN", prof_dropin):
+                    st, det = doctor.screen_agent_shell(box)
+                    self.assertEqual(st, doctor.WARN)
+                    self.assertIn("BASH_ENV drop-in missing", det)
+                    self.assertIn("login-shell hook missing", det)
+                    self.assertIn("T3 server does not inherit BASH_ENV", det)
+                    env_dropin.write_text(f"BASH_ENV={doctor.AGENT_SHELL}\n")
+                    prof_dropin.write_text(f". {doctor.AGENT_SHELL}\n")
+                    box.t3_env = ["PATH=/usr/bin", f"BASH_ENV={doctor.AGENT_SHELL}"]
+                    self.assertEqual(doctor.screen_agent_shell(box),
+                                     (doctor.OK, "Claude, Codex and Antigravity hooks configured"))
 
     def test_connect_reports_the_last_transition(self):
         up = "T3 Connect is reachable from other devices. Tunnel connected\n"

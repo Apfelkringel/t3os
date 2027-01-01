@@ -68,7 +68,16 @@ RUNS = Path.home() / ".local/state/t3os/runs"
 RUN_PREFIX = "t3os-run-"
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 CLEAN_TMP = Path("/tmp")
-CLEAN_PREFIXES = ("pytest-of-", "playwright", ".org.chromium.", "t3os-doctor-")
+CLEAN_PREFIXES = (
+    "pytest-of-",
+    "playwright-artifacts-",
+    "playwright_chromiumdev_profile-",
+    "playwright_firefoxdev_profile-",
+    "playwright_webkitdev_profile-",
+    "playwright-transform-cache-",
+    ".org.chromium.",
+    "t3os-doctor-",
+)
 CLEAN_CODE_ROOTS = ("Code", "code", "src", "projects", "work")
 
 KINDS = ("bug", "confusing", "missing_capability", "wrong_docs", "other")
@@ -1062,20 +1071,14 @@ def run_start(args: argparse.Namespace) -> None:
             raise Stop(stop_proc.stderr.strip() or f"Could not stop existing job {name}.")
     subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True, timeout=10)
     RUNS.mkdir(parents=True, mode=0o700, exist_ok=True)
-    log_path = RUNS / f"{name}.log"
-    fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.close(fd)
-    escaped_log = str(log_path).replace("%", "%%")
+    os.chmod(RUNS, 0o700)
     launch = [
         "systemd-run", "--user",
         f"--unit={unit}",
         f"--working-directory={cwd}",
-        "--collect",
         "--expand-environment=no",
         "-E", "PATH",
         "-p", "ExitType=cgroup",
-        "-p", f"StandardOutput=append:{escaped_log}",
-        "-p", f"StandardError=append:{escaped_log}",
         f"--description=t3os run: {name}",
         "--", *command,
     ]
@@ -1089,7 +1092,6 @@ def run_start(args: argparse.Namespace) -> None:
         "unit": unit,
         "cwd": cwd,
         "command": command,
-        "log": str(log_path),
         "started": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     try:
@@ -1101,7 +1103,7 @@ def run_start(args: argparse.Namespace) -> None:
         with contextlib.suppress(OSError):
             part.unlink()
     print(f"Started {name} ({unit})")
-    print(f"Logs: {log_path}")
+    print(f"Logs: t3os run logs {name}")
     print(f"Stop: t3os run stop {name}")
 
 
@@ -1132,19 +1134,16 @@ def run_logs(args: argparse.Namespace) -> None:
     if args.lines < 1:
         raise Stop("--lines must be at least 1.")
     unit = run_unit(args.name)
-    log_path = RUNS / f"{args.name}.log"
-    if log_path.is_file():
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        for line in lines[-args.lines:]:
-            print(line)
-        return
-    if shutil.which("journalctl"):
-        proc = subprocess.run(["journalctl", "--user", "-u", unit, "-n", str(args.lines), "--no-pager"],
-                              capture_output=True, text=True, errors="replace", timeout=15)
-        if proc.returncode == 0 and proc.stdout.strip():
-            print(proc.stdout.rstrip())
-            return
-    raise Stop(f"No logs found for job {args.name}.")
+    if not shutil.which("journalctl"):
+        raise Stop("`t3os run logs` needs journalctl (Linux user journal).")
+    proc = subprocess.run(
+        ["journalctl", "--user", "-u", unit, "-n", str(args.lines), "--no-pager", "-o", "cat"],
+        capture_output=True, text=True, errors="replace", timeout=15)
+    if proc.returncode != 0:
+        raise Stop(proc.stderr.strip() or f"journalctl failed with exit {proc.returncode}")
+    if not proc.stdout.strip():
+        raise Stop(f"No logs found for job {args.name}.")
+    print(proc.stdout.rstrip("\n"))
 
 
 def run_stop(args: argparse.Namespace) -> None:
@@ -1255,7 +1254,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, min_tmp_age_s: float = 86400,
                     st = target.lstat()
                 except OSError:
                     continue
-                if stat.S_ISLNK(st.st_mode) or st.st_uid != uid:
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
                     continue
                 size, latest = path_size_and_latest_mtime(target)
                 if now - latest < min_tmp_age_s or path_is_held(target, held):
@@ -1349,9 +1348,15 @@ def clean(args: argparse.Namespace) -> None:
         print(f"\nDry run: {len(items)} item(s), {format_bytes(total)} reclaimable. Re-run with --apply to remove.")
         return
     removed, freed, failed = 0, 0, []
-    for _, path, size in items:
+    for kind, path, size in items:
         try:
             st = path.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                failed.append(f"{path}: skipped symlink")
+                continue
+            if kind == "tmp" and not stat.S_ISDIR(st.st_mode):
+                failed.append(f"{path}: skipped non-directory")
+                continue
             if stat.S_ISDIR(st.st_mode):
                 shutil.rmtree(path)
             else:
@@ -1384,7 +1389,7 @@ def parse(argv: List[str]) -> argparse.Namespace:
 
     sub = verbs.add_parser("run", help="start, inspect and stop supervised background jobs",
                            description="Run long-lived dev servers and background jobs in their own systemd user service "
-                                       "with PATH preserved, ${VAR} untouched, log files, and full cgroup cleanup on stop.")
+                                       "with PATH preserved, ${VAR} untouched, bounded journal logs, and full cgroup cleanup on stop.")
     run_actions = sub.add_subparsers(dest="action", metavar="<action>", required=True)
     one = run_actions.add_parser("start", help="start a supervised background job")
     one.add_argument("--name", help="short job name (letters, digits, ., _, -)")

@@ -1331,6 +1331,40 @@ class AntigravityDesktopSetupTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("custom desktop server", res.stderr)
 
+            # Locally modified plugin metadata, local AGENTS.md, or stray symlinks are refused instead of overwritten.
+            (ag / "mcp_config.json").write_text(json.dumps({"mcpServers": {"desktop": {
+                "command": "/usr/bin/python3", "args": ["/usr/local/lib/t3os/desktop_mcp.py"]}}}))
+            meta = ag / "plugins/t3os-box/plugin.json"
+            orig_meta = meta.read_text()
+            meta.write_text('{"name":"t3os-box","custom":true}\n')
+            res = subprocess.run([sys.executable, "-c", snippet], env=env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("modified locally", res.stderr)
+            self.assertEqual(meta.read_text(), '{"name":"t3os-box","custom":true}\n')
+            meta.write_text(orig_meta)
+
+            rule = ag / "plugins/t3os-box/rules/AGENTS.md"
+            rule.unlink()
+            rule.write_text("# user's own rules\n")
+            res = subprocess.run([sys.executable, "-c", snippet], env=env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("already exists as a local file", res.stderr)
+            self.assertEqual(rule.read_text(), "# user's own rules\n")
+            rule.unlink()
+            rule.symlink_to("/etc/hosts")
+            res = subprocess.run([sys.executable, "-c", snippet], env=env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("points elsewhere", res.stderr)
+            rule.unlink()
+            rule.symlink_to("/etc/t3os/AGENTS.md")
+
+            p_link = p_cfg / "plugins/t3os-box"
+            p_link.unlink()
+            p_link.mkdir()
+            res = subprocess.run([sys.executable, "-c", snippet], env=env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("already exists", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1058,6 +1058,7 @@ systemctl() {
         "--user -q is-active t3os-wm") [[ $wm_state == active ]] ;;
         "--user -q is-active dbus") return 1 ;;
         "--user show-environment") ;;
+        "--user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh") echo "set-env:BASH_ENV" ;;
         "--user enable --now "*) shift 3; echo "enable:$*" ;;
         "--user restart "*) shift 2; echo "restart:$*" ;;
         "--user daemon-reload") ;;
@@ -1078,20 +1079,24 @@ openbox() {
 """
         cases = (
             ("rerun", "active", "", "0", 0,
-             ["enable:t3os-display t3os-wm t3os-panel t3os-spaced",
+             ["set-env:BASH_ENV",
+              "enable:t3os-display t3os-wm t3os-panel t3os-spaced",
               "openbox::99:--reconfigure",
               "when-idle",
               "restart:t3os-panel t3os-spaced"]),
             ("fresh", "inactive", "", "0", 0,
-             ["enable:t3os-display t3os-wm t3os-panel t3os-spaced",
+             ["set-env:BASH_ENV",
+              "enable:t3os-display t3os-wm t3os-panel t3os-spaced",
               "when-idle",
               "restart:t3os-panel t3os-spaced"]),
             ("rerun_force", "active", "1", "0", 0,
-             ["enable:t3os-display t3os-wm t3os-panel t3os-spaced",
+             ["set-env:BASH_ENV",
+              "enable:t3os-display t3os-wm t3os-panel t3os-spaced",
               "openbox::99:--reconfigure",
               "restart:t3os-panel t3os-spaced"]),
             ("reconfigure_fails", "active", "", "1", 1,
-             ["enable:t3os-display t3os-wm t3os-panel t3os-spaced",
+             ["set-env:BASH_ENV",
+              "enable:t3os-display t3os-wm t3os-panel t3os-spaced",
               "openbox::99:--reconfigure"]),
         )
         for name, wm_state, force, ob_rc, rc, expected in cases:

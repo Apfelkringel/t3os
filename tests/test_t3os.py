@@ -997,16 +997,28 @@ class UpdateTests(CommandTests):
             'printf "%s\\n" "$*" >>"$CTL_LOG"\n'
             'case "$2" in\n'
             '  is-active) [ "$ACTIVE" = 1 ] ;;\n'
-            '  list-units) [ "$LIST_EMPTY" = 1 ] || echo "t3os-run-web.service loaded active running t3os run: web" ;;\n'
-            '  show) echo "4242" ;;\n'
+            '  list-units)\n'
+            '    if [ "$LIST_MODE" = failed ]; then\n'
+            '      echo "t3os-run-web.service loaded failed failed t3os run: web"\n'
+            '    elif [ "$LIST_MODE" != empty ]; then\n'
+            '      echo "t3os-run-web.service loaded active running t3os run: web"\n'
+            '    fi ;;\n'
+            '  show) [ "$LIST_MODE" = failed ] && echo "0" || echo "4242" ;;\n'
             '  stop|reset-failed) exit 0 ;;\n'
             'esac\n'
         )
         (fake / "systemctl").chmod(0o755)
+        jlog = self.tmp / "journalctl.log"
+        (fake / "journalctl").write_text(
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$*" >"$JLOG"\n'
+            'printf "line2\\nline3\\n"\n'
+        )
+        (fake / "journalctl").chmod(0o755)
         record = self.tmp / "systemd-run.args"
         ctl_log = self.tmp / "systemctl.log"
         env = {"PATH": f"{fake}:{os.environ['PATH']}", "RUN_RECORD": str(record),
-               "CTL_LOG": str(ctl_log), "ACTIVE": "0", "LIST_EMPTY": "0"}
+               "CTL_LOG": str(ctl_log), "JLOG": str(jlog), "ACTIVE": "0", "LIST_MODE": "active"}
         with mock.patch.object(t3os, "RUNS", runs), mock.patch.dict(os.environ, env):
             # Help exits 0 (what t3os-doctor jobs.runner checks).
             help_res = subprocess.run([sys.executable, str(BOX / "usr/local/bin/t3os"), "run", "--help"],
@@ -1019,18 +1031,20 @@ class UpdateTests(CommandTests):
                 self.assertEqual(code, 1, (bad, out))
                 self.assertFalse(record.exists())
 
-            # Start passes --expand-environment=no, -E PATH, ExitType=cgroup, and preserves command args.
+            # Start preserves PATH/${VAR}, uses bounded journald (no unbounded log file), and omits --collect so failures stay visible.
             code, out = self.run_command("run", "start", "--name", "web", "--cwd", str(self.tmp),
                                          "--", "bash", "-c", "echo ${VAR}")
             self.assertEqual(code, 0, out)
             argv = record.read_text().splitlines()
             self.assertIn("--unit=t3os-run-web.service", argv)
+            self.assertNotIn("--collect", argv)
             self.assertIn("--expand-environment=no", argv)
             self.assertIn("-E", argv)
             self.assertIn("PATH", argv)
             self.assertIn("ExitType=cgroup", argv)
+            self.assertFalse(any(a.startswith("StandardOutput=append:") for a in argv))
+            self.assertFalse((runs / "web.log").exists())
             self.assertEqual(argv[-4:], ["--", "bash", "-c", "echo ${VAR}"])
-            self.assertEqual((runs / "web.log").stat().st_mode & 0o777, 0o600)
 
             # Duplicate active job is rejected without --replace, and stopped with --replace.
             os.environ["ACTIVE"] = "1"
@@ -1041,22 +1055,27 @@ class UpdateTests(CommandTests):
             self.assertEqual(code, 0, out)
             self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
 
-            # List and logs return live status and trailing lines.
+            # List shows both active and failed units; logs reads bounded output from journalctl.
             code, out = self.run_command("run", "list")
             self.assertEqual(code, 0, out)
             self.assertIn("web  active/running  pid=4242", out)
-            (runs / "web.log").write_text("line1\nline2\nline3\n")
+            os.environ["LIST_MODE"] = "failed"
+            code, out = self.run_command("run", "list")
+            self.assertEqual(code, 0, out)
+            self.assertIn("web  failed/failed", out)
             code, out = self.run_command("run", "logs", "web", "-n", "2")
             self.assertEqual(code, 0, out)
             self.assertEqual(out.splitlines(), ["line2", "line3"])
+            self.assertIn("--user -u t3os-run-web.service -n 2 --no-pager -o cat", jlog.read_text())
             code, _ = self.run_command("run", "logs", "web", "-n", "0")
             self.assertEqual(code, 1)
 
-            # Stop by name and --all both call systemctl --user stop.
+            # Stop by name and --all both call systemctl --user stop + reset-failed.
             ctl_log.write_text("")
             code, out = self.run_command("run", "stop", "web")
             self.assertEqual(code, 0, out)
             self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
+            self.assertIn("--user reset-failed t3os-run-web.service", ctl_log.read_text())
             ctl_log.write_text("")
             code, out = self.run_command("run", "stop", "--all")
             self.assertEqual(code, 0, out)
@@ -1068,16 +1087,27 @@ class UpdateTests(CommandTests):
         tmp_dir.mkdir()
         home.mkdir()
         old = time.time() - 90000
-        # Eligible /tmp scratch
+        # Eligible /tmp scratch directories
         old_pytest = tmp_dir / "pytest-of-tester"
         old_pytest.mkdir()
         (old_pytest / "blob").write_bytes(b"x" * 2048)
         os.utime(old_pytest / "blob", (old, old))
         os.utime(old_pytest, (old, old))
-        # Protected /tmp items: fresh, held by a live process, symlink, spaces, claude-1000
-        fresh_pw = tmp_dir / "playwright-fresh"
+        old_pw_art = tmp_dir / "playwright-artifacts-old"
+        old_pw_art.mkdir()
+        (old_pw_art / "trace").write_bytes(b"t" * 512)
+        os.utime(old_pw_art / "trace", (old, old))
+        os.utime(old_pw_art, (old, old))
+        # Protected /tmp items: arbitrary playwright* dir, regular file, fresh, held, symlink, spaces, claude-1000
+        pw_work = tmp_dir / "playwright-work"
+        pw_work.mkdir()
+        os.utime(pw_work, (old, old))
+        pw_file = tmp_dir / "playwright-artifacts-note.txt"
+        pw_file.write_text("keep regular file")
+        os.utime(pw_file, (old, old))
+        fresh_pw = tmp_dir / "playwright-artifacts-fresh"
         fresh_pw.mkdir()
-        held_pw = tmp_dir / "playwright-held"
+        held_pw = tmp_dir / "playwright-artifacts-held"
         held_pw.mkdir()
         os.utime(held_pw, (old, old))
         link_target = self.tmp / "outside"
@@ -1132,12 +1162,13 @@ class UpdateTests(CommandTests):
             # Apply removes only the verified safe items.
             code, out = self.run_command("clean", "--apply")
             self.assertEqual(code, 0, out)
-            self.assertIn("Removed 3 item(s)", out)
+            self.assertIn("Removed 4 item(s)", out)
             self.assertFalse(old_pytest.exists())
+            self.assertFalse(old_pw_art.exists())
             self.assertFalse(stale_lock.exists())
             self.assertFalse(stale_pack.exists())
             # Everything protected remains untouched.
-            for keep in (fresh_pw, held_pw, link_target, sym, spaces, claude_tmp,
+            for keep in (pw_work, pw_file, fresh_pw, held_pw, link_target, sym, spaces, claude_tmp,
                          chat_hist / "session.jsonl", fresh_lock):
                 self.assertTrue(keep.exists() or keep.is_symlink(), keep)
 

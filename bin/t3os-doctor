@@ -72,6 +72,8 @@ MANIFEST = Path("/etc/t3os/AGENTS.md")
 HISTORY = Path("/var/lib/t3os/history.jsonl")
 SPACES_SOCK = "/tmp/t3os-spaces/ctl.sock"
 AGENT_SHELL = "/usr/local/lib/t3os/agent-shell.sh"
+AGENT_ENV_DROPIN = Path("/etc/environment.d/90-t3os-agent-shell.conf")
+AGENT_PROFILE_DROPIN = Path("/etc/profile.d/90-t3os-agent-shell.sh")
 DESKTOP_MCP = "/usr/local/lib/t3os/desktop_mcp.py"
 CLAUDE_MANAGED = Path("/etc/claude-code")
 CODEX_MANAGED = Path("/etc/codex/managed_config.toml")
@@ -92,7 +94,7 @@ DEV_SERVER = re.compile(r"((?:^|[\s/])vite(?:\.js|@\S+)?(?=\s|$)|\b(?:vite-plus/
                         r"(pnpm|npm|bun|yarn) (run )?dev|http\.server|serve -))(?!\S*\.log\b)")  # not `tail -f vite.log`
 CODE_ROOTS = ("code", "Code", "src", "projects", "work", "Developer")
 # Goals that t3os has not built yet. A healthy t3os box must not fail them.
-NOT_BUILT = {"sandbox.snapshots", "screen.agent-browser", "jobs.runner"}
+NOT_BUILT = {"sandbox.snapshots", "screen.agent-browser"}
 SSH_TIMEOUT = 8
 HOST_TIMEOUT = 75
 
@@ -487,8 +489,8 @@ def boot_tailscale(box: Box) -> Result:
         f"node key expires {expiry[:10]} ({left.days} days); then it drops off until someone logs in"
 
 
-def resolved_has_fallback(text: str) -> bool:
-    """Whether systemd-resolved config sets a non-empty FallbackDNS= line under [Resolve]."""
+def resolved_has_resilient_dns(text: str) -> bool:
+    """Whether systemd-resolved config sets a non-empty global DNS= line under [Resolve]."""
     in_resolve = False
     value = ""
     for raw in text.splitlines():
@@ -500,7 +502,7 @@ def resolved_has_fallback(text: str) -> bool:
             continue
         if in_resolve and "=" in line:
             key, _, val = line.partition("=")
-            if key.strip() == "FallbackDNS":
+            if key.strip() == "DNS":
                 value = val.strip()
     return bool(value)
 
@@ -520,8 +522,8 @@ def boot_dns(box: Box) -> Result:
         return WARN, "cannot resolve github.com or cloudflare.com"
     if box.linux and MANIFEST.is_file():
         rc, cfg, _ = run(["systemd-analyze", "cat-config", "systemd/resolved.conf"], env=box.env, timeout=5)
-        if rc == 0 and not resolved_has_fallback(cfg):
-            return WARN, f"{resolved}, but no FallbackDNS configured in systemd-resolved"
+        if rc == 0 and not resolved_has_resilient_dns(cfg):
+            return WARN, f"{resolved}, but no global DNS= resolvers configured in systemd-resolved"
     return OK, resolved
 
 
@@ -1118,7 +1120,19 @@ def screen_agent_shell(box: Box) -> Result:
         issues.append("shell inherits shared :99")
     if "DISPLAY=:99" in box.t3_env:
         issues.append("T3 server still has DISPLAY=:99")
-    return (WARN, "; ".join(issues)) if issues else (OK, "Claude and Codex hooks configured")
+    ag_dir = box.home / ".gemini/config" if isinstance(getattr(box, "home", None), Path) else None
+    has_ag = bool(ag_dir and ag_dir.is_dir() and MANIFEST.is_file())
+    if has_ag:
+        env_lines = [line.strip() for line in read(AGENT_ENV_DROPIN).splitlines()
+                     if line.strip() and not line.lstrip().startswith("#")]
+        if f"BASH_ENV={AGENT_SHELL}" not in env_lines:
+            issues.append(f"Antigravity BASH_ENV drop-in missing ({AGENT_ENV_DROPIN})")
+        if not any(source.search(line.partition("#")[0]) for line in read(AGENT_PROFILE_DROPIN).splitlines()):
+            issues.append(f"Antigravity login-shell hook missing ({AGENT_PROFILE_DROPIN})")
+        if box.t3_env and f"BASH_ENV={AGENT_SHELL}" not in box.t3_env:
+            issues.append("T3 server does not inherit BASH_ENV yet (restart t3code.service)")
+    label = "Claude, Codex and Antigravity hooks configured" if has_ag else "Claude and Codex hooks configured"
+    return (WARN, "; ".join(issues)) if issues else (OK, label)
 
 
 # manifest: the box describes itself

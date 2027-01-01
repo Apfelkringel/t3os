@@ -35,16 +35,17 @@ class FileTests(unittest.TestCase):
         addresses = ["::ffff:192.0.2.2", "::1", "2001:db8:1::2", "2002:c000:201::2", "::192.0.2.2"]
         self.assertEqual(sorted(reversed(addresses), key=precedence, reverse=True), addresses)
 
-    def test_resolved_fallback_dns_is_valid_public_ipv4(self):
+    def test_resolved_dns_and_fallback_are_valid_public_ipv4(self):
         text = (ROOT / "etc/systemd/resolved.conf.d/90-t3os.conf").read_text()
         self.assertIn("[Resolve]", text)
-        match = re.search(r"(?m)^FallbackDNS=(.+)$", text)
-        self.assertIsNotNone(match)
-        servers = match.group(1).split()
-        self.assertGreaterEqual(len(servers), 2)
-        for server in servers:
-            addr = ipaddress.ip_address(server)
-            self.assertTrue(addr.is_global, server)
+        for key in ("DNS", "FallbackDNS"):
+            match = re.search(rf"(?m)^{key}=(.+)$", text)
+            self.assertIsNotNone(match, key)
+            servers = match.group(1).split()
+            self.assertGreaterEqual(len(servers), 2, key)
+            for server in servers:
+                addr = ipaddress.ip_address(server)
+                self.assertTrue(addr.is_global, (key, server))
 
     def test_json_and_xml_parse(self):
         json.loads((ROOT / "etc/claude-code/managed-settings.json").read_text())
@@ -255,11 +256,18 @@ class FileTests(unittest.TestCase):
             (chrome / "SingletonCookie").symlink_to("placeholder")
             scratch = Path(tmp, "tmp/pytest-of-tester/run1")
             scratch.mkdir(parents=True)
+            pw_artifacts = Path(tmp, "tmp/playwright-artifacts-abc/trace.zip")
+            pw_artifacts.parent.mkdir(parents=True)
+            pw_artifacts.touch()
+            pw_work = Path(tmp, "tmp/playwright-work/notes.txt")
+            pw_work.parent.mkdir(parents=True)
+            pw_work.write_text("keep me")
             # First run the real 2d/1d config: fresh files stay and syntax must pass.
             subprocess.run(["systemd-tmpfiles", f"--root={tmp}", "--clean",
                             ROOT / "etc/tmpfiles.d/t3os-spaces.conf",
                             ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf"], check=True)
             self.assertTrue(scratch.exists())
+            self.assertTrue(pw_artifacts.exists())
             # Simulate elapsed age (systemd checks ctime too, which utime cannot backdate).
             aged = Path(tmp, "90-t3os-cleanup-aged.conf")
             aged.write_text(re.sub(r"\b[12]d$", "0", (ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf").read_text(), flags=re.M))
@@ -267,7 +275,9 @@ class FileTests(unittest.TestCase):
                             ROOT / "etc/tmpfiles.d/t3os-spaces.conf", aged], check=True)
             self.assertTrue((spaces / "ctl.sock").exists())
             self.assertTrue((chrome / "SingletonCookie").is_symlink())
+            self.assertTrue(pw_work.exists())
             self.assertFalse(scratch.exists())
+            self.assertFalse(pw_artifacts.exists())
 
     @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
     def test_a_job_in_tmux_does_not_get_the_agent_that_started_the_server(self):

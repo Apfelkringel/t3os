@@ -52,6 +52,7 @@ COPYFILE_DISABLE=1 tar -C "$here/root" -cf - \
   usr/local/lib/t3os/desktop_mcp.py usr/local/lib/t3os/wait_button.py \
   usr/local/lib/t3os/x11_keyboard.py \
   usr/local/lib/t3os/agent-shell.sh usr/local/lib/t3os/screen-app etc/claude-code/managed-settings.json \
+  etc/environment.d/90-t3os-agent-shell.conf etc/profile.d/90-t3os-agent-shell.sh \
   etc/t3os/AGENTS.md etc/tmpfiles.d/t3os-spaces.conf etc/sysctl.d/90-t3os.conf |
   r 'set -o pipefail; sudo tar -C / --no-same-owner -xvf - 2>/dev/null | (cd / && sudo xargs -d "\n" chmod u=rwX,go=rX)'
 r 'sudo tee /usr/local/bin/t3os-doctor >/dev/null && sudo chmod 755 /usr/local/bin/t3os-doctor' <"$here/../bin/t3os-doctor"
@@ -108,6 +109,9 @@ r 'systemctl --user daemon-reload &&
    if systemctl --user -q is-active dbus; then systemctl --user reload dbus; fi &&
    if systemctl --user show-environment | grep -Fxq "DISPLAY=:99"; then
      systemctl --user unset-environment DISPLAY
+   fi &&
+   if ! systemctl --user show-environment | grep -q "^BASH_ENV="; then
+     systemctl --user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh
    fi &&
    wm_active=0 &&
    if systemctl --user -q is-active t3os-wm; then wm_active=1; fi &&
@@ -285,7 +289,11 @@ else:
             Path(tmp.name).unlink(missing_ok=True)
 
 plugin = ag_dir / "plugins/t3os-box"
+if plugin.is_symlink():
+    raise SystemExit(f"{plugin} is a symlink. Check Antigravity plugins before running setup.")
 rules = plugin / "rules"
+if rules.is_symlink():
+    raise SystemExit(f"{rules} is a symlink. Check Antigravity plugins before running setup.")
 rules.mkdir(parents=True, exist_ok=True)
 meta = json.dumps({
     "name": "t3os-box",
@@ -294,13 +302,21 @@ meta = json.dumps({
     "description": "Loads /etc/t3os/AGENTS.md into Antigravity sessions on a t3os PC.",
 }, indent=2) + "\n"
 meta_path = plugin / "plugin.json"
-if not meta_path.exists() or meta_path.read_text(encoding="utf-8") != meta:
+if meta_path.is_symlink():
+    raise SystemExit(f"{meta_path} is a symlink. Check Antigravity plugins before running setup.")
+if meta_path.exists():
+    if meta_path.read_text(encoding="utf-8") != meta:
+        raise SystemExit(f"{meta_path} was modified locally. Check Antigravity plugins before running setup.")
+else:
     meta_path.write_text(meta, encoding="utf-8")
 link = rules / "AGENTS.md"
 manifest = Path("/etc/t3os/AGENTS.md")
-if not (link.is_symlink() and link.readlink() == manifest):
-    if link.exists() or link.is_symlink():
-        link.unlink()
+if link.is_symlink():
+    if link.readlink() != manifest:
+        raise SystemExit(f"{link} points elsewhere ({link.readlink()}). Check Antigravity plugins before running setup.")
+elif link.exists():
+    raise SystemExit(f"{link} already exists as a local file. Check Antigravity plugins before running setup.")
+else:
     link.symlink_to(manifest)
 
 providers = home / ".t3/userdata/providers/antigravity"
@@ -311,11 +327,12 @@ if providers.is_dir():
         p_plugins = p_cfg / "plugins"
         p_plugins.mkdir(exist_ok=True)
         p_link = p_plugins / "t3os-box"
-        if p_link.is_symlink() and p_link.readlink() == plugin:
-            continue
         if p_link.is_symlink():
-            p_link.unlink()
-        if not p_link.exists():
+            if p_link.readlink() != plugin:
+                raise SystemExit(f"{p_link} points elsewhere ({p_link.readlink()}). Check Antigravity plugins before running setup.")
+        elif p_link.exists():
+            raise SystemExit(f"{p_link} already exists. Check Antigravity plugins before running setup.")
+        else:
             p_link.symlink_to(plugin)
 PY
 
