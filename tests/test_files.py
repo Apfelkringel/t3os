@@ -35,6 +35,17 @@ class FileTests(unittest.TestCase):
         addresses = ["::ffff:192.0.2.2", "::1", "2001:db8:1::2", "2002:c000:201::2", "::192.0.2.2"]
         self.assertEqual(sorted(reversed(addresses), key=precedence, reverse=True), addresses)
 
+    def test_resolved_fallback_dns_is_valid_public_ipv4(self):
+        text = (ROOT / "etc/systemd/resolved.conf.d/90-t3os.conf").read_text()
+        self.assertIn("[Resolve]", text)
+        match = re.search(r"(?m)^FallbackDNS=(.+)$", text)
+        self.assertIsNotNone(match)
+        servers = match.group(1).split()
+        self.assertGreaterEqual(len(servers), 2)
+        for server in servers:
+            addr = ipaddress.ip_address(server)
+            self.assertTrue(addr.is_global, server)
+
     def test_json_and_xml_parse(self):
         json.loads((ROOT / "etc/claude-code/managed-settings.json").read_text())
         ET.parse(ROOT / "etc/xdg/t3os/openbox-menu.xml")

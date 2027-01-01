@@ -487,6 +487,44 @@ def boot_tailscale(box: Box) -> Result:
         f"node key expires {expiry[:10]} ({left.days} days); then it drops off until someone logs in"
 
 
+def resolved_has_fallback(text: str) -> bool:
+    """Whether systemd-resolved config sets a non-empty FallbackDNS= line under [Resolve]."""
+    in_resolve = False
+    value = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("["):
+            in_resolve = line.lower() == "[resolve]"
+            continue
+        if in_resolve and "=" in line:
+            key, _, val = line.partition("=")
+            if key.strip() == "FallbackDNS":
+                value = val.strip()
+    return bool(value)
+
+
+@check("boot", "dns")
+def boot_dns(box: Box) -> Result:
+    hosts = ("github.com", "cloudflare.com")
+    resolved = ""
+    for host in hosts:
+        rc, out, _ = run([sys.executable, "-c",
+                          f"import socket; socket.getaddrinfo({host!r}, 443); print('ok')"],
+                         env=box.env, timeout=4)
+        if rc == 0 and out.strip() == "ok":
+            resolved = f"{host} resolved"
+            break
+    if not resolved:
+        return WARN, "cannot resolve github.com or cloudflare.com"
+    if box.linux and MANIFEST.is_file():
+        rc, cfg, _ = run(["systemd-analyze", "cat-config", "systemd/resolved.conf"], env=box.env, timeout=5)
+        if rc == 0 and not resolved_has_fallback(cfg):
+            return WARN, f"{resolved}, but no FallbackDNS configured in systemd-resolved"
+    return OK, resolved
+
+
 # sandbox: the machine is the sandbox
 
 

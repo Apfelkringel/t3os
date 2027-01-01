@@ -3,7 +3,29 @@
 # It leaves Tailscale alone when somebody turned it off with `systemctl disable`.
 # Try HTTPS when the network filters ping. Never reboot on a network outage.
 count_file=/run/net-watchdog.count
+dns_count_file=${count_file}.dns
 restart_tailscale() { ! systemctl -q is-enabled tailscaled || systemctl restart tailscaled; }
+dns_ok() {
+  timeout 5 resolvectl query --legend=no github.com >/dev/null 2>&1 ||
+    timeout 5 resolvectl query --legend=no cloudflare.com >/dev/null 2>&1
+}
+check_dns() {
+  command -v resolvectl >/dev/null 2>&1 || return 0
+  systemctl -q is-active systemd-resolved || return 0
+  if dns_ok; then
+    echo 0 >"$dns_count_file"
+    return 0
+  fi
+  dn=$(($(cat "$dns_count_file" 2>/dev/null || echo 0) + 1))
+  echo "$dn" >"$dns_count_file"
+  logger -t net-watchdog "DNS check failed ($dn)"
+  if [ "$dn" -ge 2 ]; then
+    resolvectl flush-caches >/dev/null 2>&1 || true
+  fi
+  if [ $((dn % 4)) -eq 0 ]; then
+    systemctl try-restart systemd-resolved || true
+  fi
+}
 tailscale_ok() {
   reply=$(timeout 10 tailscale status --json 2>/dev/null) || [ "$?" = 1 ] || return 1
   printf '%s' "$reply" | python3 -c '
@@ -40,6 +62,7 @@ if gateway_up ||
    ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 ||
    curl -s --max-time 8 -o /dev/null https://pkgs.tailscale.com; then
   echo 0 >"$count_file"
+  check_dns
   # NeedsLogin is a box built without a Tailscale key. NeedsMachineAuth waits for an
   # admin of the tailnet, Stopped is `tailscale down`, and Starting is connecting.
   tailscale_ok || restart_tailscale

@@ -108,6 +108,30 @@ class TimeTests(unittest.TestCase):
             self.assertEqual(doctor.boot_clock(None), (doctor.WARN, "no time reference reachable"))
 
 
+class DnsTests(unittest.TestCase):
+    def test_resolved_fallback_parser_tracks_section_and_resets(self):
+        self.assertFalse(doctor.resolved_has_fallback("[Resolve]\n#FallbackDNS=1.1.1.1\n"))
+        self.assertFalse(doctor.resolved_has_fallback("[Other]\nFallbackDNS=1.1.1.1\n"))
+        self.assertFalse(doctor.resolved_has_fallback("[Resolve]\nFallbackDNS=1.1.1.1\nFallbackDNS=\n"))
+        self.assertTrue(doctor.resolved_has_fallback("[Resolve]\nFallbackDNS=1.1.1.1 9.9.9.9\n"))
+
+    def test_boot_dns_checks_resolution_and_t3os_fallback(self):
+        box = mock.Mock(linux=True, env={})
+        with mock.patch.object(doctor, "run", side_effect=[(1, "", "err"), (1, "", "err")]):
+            self.assertEqual(doctor.boot_dns(box)[0], doctor.WARN)
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "AGENTS.md")
+            manifest.write_text("box")
+            with mock.patch.object(doctor, "MANIFEST", manifest), \
+                    mock.patch.object(doctor, "run", side_effect=[(0, "ok\n", ""), (0, "[Resolve]\n", "")]):
+                status, detail = doctor.boot_dns(box)
+                self.assertEqual(status, doctor.WARN)
+                self.assertIn("FallbackDNS", detail)
+            with mock.patch.object(doctor, "MANIFEST", manifest), \
+                    mock.patch.object(doctor, "run", side_effect=[(0, "ok\n", ""), (0, "[Resolve]\nFallbackDNS=1.1.1.1\n", "")]):
+                self.assertEqual(doctor.boot_dns(box), (doctor.OK, "github.com resolved"))
+
+
 class TailscaleTests(unittest.TestCase):
     def test_bad_status_or_expiry_never_reports_a_healthy_connection(self):
         box = self._box(linux=True)

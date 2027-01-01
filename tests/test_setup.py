@@ -303,6 +303,7 @@ netplan() {
 ip() { echo 'default via 192.0.2.1'; }
 ping() { return 1; }
 curl() { test "$https" = up; }
+resolvectl() { :; }
 timeout() { shift; "$@"; }
 tailscale() { echo "{\"BackendState\": \"${state:-Running}\"}"; }
 logger() { :; }
@@ -371,6 +372,41 @@ systemctl() { [ "$1" = -q ] || echo "$*"; }
         with tempfile.TemporaryDirectory() as tmp:
             out = subprocess.check_output(["sh", "-c", mocks + script], cwd=tmp, text=True, timeout=10)
         self.assertEqual(out, "restart tailscaled\n")
+
+    def test_dns_failure_while_gateway_is_up_flushes_and_restarts_resolved(self):
+        script = (STICK / "root/usr/local/sbin/net-watchdog").read_text()
+        script = script.replace("/run/net-watchdog.count", "count")
+        mocks = r"""
+ip() { echo 'default via 192.0.2.1'; }
+ping() { return 0; }
+timeout() { shift; "$@"; }
+tailscale() { echo '{"BackendState":"Running"}'; }
+logger() { :; }
+resolvectl() {
+  if [ "$1" = query ]; then [ "$dns" = up ]; else echo "resolvectl $*" >>actions; fi
+}
+systemctl() {
+  if [ "$1" = -q ]; then return 0; fi
+  echo "systemctl $*" >>actions
+}
+netplan() { echo "netplan $*" >>actions; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            def run_once(dns):
+                log = Path(tmp, "actions")
+                log.write_text("")
+                out = subprocess.check_output(["sh", "-c", mocks + script], cwd=tmp,
+                                              env={"dns": dns}, text=True)
+                self.assertEqual(out, "")
+                return log.read_text()
+
+            self.assertEqual(run_once("down"), "")
+            self.assertEqual(Path(tmp, "count.dns").read_text().strip(), "1")
+            self.assertEqual(run_once("down"), "resolvectl flush-caches\n")
+            self.assertEqual(run_once("down"), "resolvectl flush-caches\n")
+            self.assertEqual(run_once("down"), "resolvectl flush-caches\nsystemctl try-restart systemd-resolved\n")
+            self.assertEqual(run_once("up"), "")
+            self.assertEqual(Path(tmp, "count.dns").read_text().strip(), "0")
 
     def test_wifi_that_is_soft_blocked_gets_unblocked_at_every_boot(self):
         script = (STICK / "root/usr/local/sbin/t3os-wifi").read_text()
