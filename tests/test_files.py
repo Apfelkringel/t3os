@@ -56,6 +56,11 @@ class FileTests(unittest.TestCase):
         for forbidden in ("PasswordAuthentication", "PermitRootLogin", "KbdInteractiveAuthentication", "HostKey"):
             self.assertNotIn(forbidden, ssh)
 
+    def test_apparmor_who_override_allows_only_readonly_nss_files(self):
+        rules = [line.strip() for line in (ROOT / "etc/apparmor.d/local/who").read_text().splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(rules, ["/etc/nsswitch.conf r,", "/etc/passwd r,"])
+
     def test_json_and_xml_parse(self):
         json.loads((ROOT / "etc/claude-code/managed-settings.json").read_text())
         ET.parse(ROOT / "etc/xdg/t3os/openbox-menu.xml")

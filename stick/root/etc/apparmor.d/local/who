@@ -1,0 +1,4 @@
+# Ubuntu 26.04 uutils `who` resolves usernames via NSS, which /etc/apparmor.d/who
+# omits, flooding dmesg with AppArmor DENIED entries on every `who` call.
+/etc/nsswitch.conf r,
+/etc/passwd r,
