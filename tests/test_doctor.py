@@ -673,37 +673,54 @@ class ConfigProbeTests(unittest.TestCase):
                 self.assertEqual(doctor.sandbox_harness(box)[0], doctor.WARN)
                 doctor.MANIFEST.touch()
                 status, detail = doctor.sandbox_harness(box)
-                self.assertEqual(status, doctor.OK)
-                self.assertIn("T3 Code", detail)
+                if sys.version_info >= (3, 11):
+                    self.assertEqual(status, doctor.OK)
+                    self.assertIn("T3 Code", detail)
+                else:
+                    self.assertEqual(status, doctor.WARN)
                 self.assertIn("default", detail)
                 self.assertEqual(config.read_text(), '[mcp_servers.desktop]\ncommand = "python3"\n')
                 self.assertEqual(box.claude, {"hooks": {}})
+                config.unlink()
+                self.assertEqual(doctor.sandbox_harness(box)[0], doctor.OK)
                 (home / ".claude").mkdir()
                 (home / ".claude/settings.json").write_text("{")
                 box.claude = None
                 self.assertEqual(doctor.sandbox_harness(box)[0], doctor.WARN)
 
     def test_cli_defaults_do_not_hide_an_override_or_a_broken_setting(self):
-        box = mock.Mock(home=Path("/test"), claude={})
         full = 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n'
         cases = [
             ({"defaultMode": "plan"}, 'model = "x"', doctor.WARN),
             ({}, 'sandbox_mode = "workspace-write"', doctor.WARN),
             ({}, 'approval_policy = "never"', doctor.WARN),
             ({}, 'approval_policy = 2', doctor.WARN),
+            ({}, 'approval_policy = { reject = { sandbox_approval = true } }', doctor.WARN),
+            ({}, '[approval_policy]\nreject = true', doctor.WARN),
+            ({}, 'approval_policy.reject = true', doctor.WARN),
+            ({}, 'sandbox_mode = "broken', doctor.WARN),
+            ({}, "sandbox_mode = '''read-only'''", doctor.WARN),
             (None, 'model = "x"', doctor.WARN),
             ({"defaultMode": []}, 'model = "x"', doctor.WARN),
             ({}, full, doctor.WARN),
+            ({"defaultMode": "bypassPermissions"}, 'model = "x"', doctor.WARN),
             ({"defaultMode": "bypassPermissions"}, full, doctor.OK),
         ]
-        if sys.version_info >= (3, 11):
-            cases.append(({}, 'sandbox_mode = "broken', doctor.WARN))
-        with mock.patch.object(doctor, "MANIFEST", Path(__file__)):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "MANIFEST", Path(__file__)):
+            box = mock.Mock(home=Path(tmp))
+            (box.home / ".codex").mkdir()
+            config = box.home / ".codex/config.toml"
             for permissions, codex, expected in cases:
                 box.claude = {"permissions": permissions}
-                with self.subTest(permissions=permissions, codex=codex), \
-                        mock.patch.object(doctor, "read", return_value=codex):
+                config.write_text(codex)
+                with self.subTest(permissions=permissions, codex=codex):
                     self.assertEqual(doctor.sandbox_harness(box)[0], expected)
+            box.claude = {}
+            config.write_bytes(b'#\xff')
+            self.assertEqual(doctor.sandbox_harness(box)[0], doctor.WARN)
+            config.unlink()
+            config.mkdir()
+            self.assertEqual(doctor.sandbox_harness(box)[0], doctor.WARN)
 
     def test_only_active_hooks_in_the_right_sections_count(self):
         box = mock.Mock(plain={}, env={}, t3_env=[])

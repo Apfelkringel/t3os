@@ -581,7 +581,12 @@ def sandbox_harness(box: Box) -> Result:
             status = WARN
     elif (box.home / ".claude/settings.json").is_file():
         return WARN, "invalid Claude settings.json"
-    codex = read(box.home / ".codex/config.toml")
+    try:
+        codex = (box.home / ".codex/config.toml").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        codex = ""
+    except (OSError, UnicodeError):
+        return WARN, "cannot read Codex config.toml"
     if codex:
         try:
             settings = toml_table(codex)
@@ -599,6 +604,8 @@ def sandbox_harness(box: Box) -> Result:
         return SKIP, "no Claude or Codex config"
     detail = ", ".join(parts)
     if defaults and MANIFEST.is_file():
+        if codex and sys.version_info < (3, 11):
+            return WARN, detail + ". Checking Codex defaults needs Python 3.11 or newer."
         return OK, detail + ". Over SSH these tools can ask for permission. T3 Code sets permissions per thread."
     return status, detail
 
