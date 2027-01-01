@@ -87,6 +87,9 @@ def in_space(n: int, *argv: str, cwd: str | None = None, unit: str | None = None
              options: tuple[str, ...] = ()) -> None:
     """Starts argv on space n's display, inside its slice. Only the agent's apps have a `unit`.
     `options` go to systemd-run."""
+    # The desktop tool's login shell needs the same app profiles as the agent's own shell.
+    if unit and argv[:2] == ("bash", "-lc"):
+        options += ("-E", "BASH_ENV=/usr/local/lib/t3os/agent-shell.sh", "-E", f"T3OS_SCREEN=launch {display(n)}")
     # By default systemd replaces ${VAR} in argv before the program sees it. It also stops
     # an app when its first process ends, and `code .` and `app &` go on without that one.
     subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no",
@@ -602,7 +605,7 @@ def daemon() -> None:
             sweep(int(old[1]), os.path.basename(path).partition(".")[0])
         os.remove(path)
     stop_slices("*")
-    shutil.rmtree(f"{HOME}/.cache/t3os/spaces", ignore_errors=True)  # their Chrome profiles
+    shutil.rmtree(f"{HOME}/.cache/t3os/spaces", ignore_errors=True)  # their app profiles
     if os.path.exists(SOCK):
         os.remove(SOCK)
     threading.Thread(target=keep_awake, args=(MAIN_PORT, True), daemon=True).start()

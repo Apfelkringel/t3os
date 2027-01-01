@@ -180,7 +180,8 @@ class DesktopTests(unittest.TestCase):
     def test_only_provisioning_enables_screen_services(self):
         sbin = ROOT / "usr/local/sbin"
         setup = (sbin / "t3os-desktop-setup").read_text().replace("/etc/", "./etc/") \
-            .replace("/usr/local/lib/t3os/packages.sh", "./packages.sh")
+            .replace("/usr/local/lib/t3os/packages.sh", "./packages.sh") \
+            .replace("/usr/local/lib/t3os/screen-apps", "./screen-apps")
         firstboot = (sbin / "t3os-firstboot").read_text()
         desktop = firstboot.split("\ndesktop() {", 1)[1].split("}", 1)[0]
         mocks = r"""
@@ -631,6 +632,9 @@ class SpaceDaemonTests(unittest.TestCase):
         app, own = (call.args[0] for call in run.call_args_list)
         self.assertIn("--property=ExitType=cgroup", app[:app.index("--")])
         self.assertNotIn("--property=ExitType=cgroup", own)
+        self.assertIn("T3OS_SCREEN=launch :101", app[:app.index("--")])
+        self.assertIn("BASH_ENV=/usr/local/lib/t3os/agent-shell.sh", app[:app.index("--")])
+        self.assertFalse(any(arg.startswith("BASH_ENV=") for arg in own))
 
     def test_the_window_manager_and_the_bar_stop_before_the_x_server(self):
         in_space, run = load_space().in_space, self.mocks["subprocess"].run

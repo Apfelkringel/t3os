@@ -1,0 +1,24 @@
+#!/bin/sh
+# These apps forward files to an existing window even on another screen.
+# Check DISPLAY here as the command can change or unset it after the shell starts.
+app=${0##*/}
+screen=${DISPLAY%.0}
+case $screen in
+  :1[0-9][0-9])
+    space=$HOME/.cache/t3os/spaces/$((${screen#:} - 100))
+    if [ "${T3OS_SCREEN#* }" = "$screen" ] && [ -z "$T3OS_DISPLAY" ] && [ -d "$space" ]; then
+      if [ "$app" = gnome-text-editor ]; then
+        # New tabs follow the bus. Recovered drafts follow the data directory.
+        export DBUS_SESSION_BUS_ADDRESS=autolaunch: XDG_DATA_HOME="$space/editor"
+      elif [ -z "$UserInstallation" ]; then
+        for arg do
+          case $arg in
+            --) break ;;
+            --headless|--convert-to|--print-to-file|--cat|--script-cat) exec "/usr/bin/$app" "$@" ;;
+          esac
+        done
+        export UserInstallation="file://$space/libreoffice"
+      fi
+    fi ;;
+esac
+exec "/usr/bin/$app" "$@"

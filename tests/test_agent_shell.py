@@ -11,6 +11,64 @@ HOOK = "/usr/local/lib/t3os/agent-shell.sh"
 
 
 class AgentShellTests(unittest.TestCase):
+    def test_only_apps_on_a_private_screen_get_its_own_profile(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as x:
+            home = Path(tmp)
+            script = home / "agent-shell.sh"
+            programs = home / "programs"
+            programs.mkdir()
+            (programs / "bash").symlink_to("/bin/bash")
+            apps = home / "screen-apps"
+            setup = (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text()
+            links = setup[setup.index("for app in gnome-text-editor"):].split("\ndone", 1)[0] + "\ndone"
+            subprocess.run(["bash", "-ec", links.replace("/usr/local/lib/t3os", tmp)], check=True)
+            helper = home / "screen-app"
+            helper.write_text((ROOT / "usr/local/lib/t3os/screen-app").read_text().replace("/usr/bin/", f"{programs}/"))
+            helper.chmod(0o755)
+            space = home / ".cache/t3os/spaces/1"
+            space.mkdir(parents=True)
+            mapping = home / "t3os-spaces/by-key/session"
+            mapping.parent.mkdir(parents=True)
+            mapping.write_text(":101\n")
+            (home / ".X11-unix").mkdir()
+            x.bind(str(home / ".X11-unix/X101"))
+            script.write_text((ROOT / HOOK[1:]).read_text().replace("/tmp/", tmp + "/")
+                              .replace("/usr/local/lib/t3os/screen-apps", str(apps))
+                              .replace("/usr/bin/", f"{programs}/"))
+            env = {"HOME": tmp, "PATH": f"{programs}:/usr/bin:/bin", "BASH_ENV": str(script),
+                   "CODEX_THREAD_ID": "session", "XDG_DATA_HOME": "mine", "DBUS_SESSION_BUS_ADDRESS": "main"}
+
+            def run(command, **changes):
+                return subprocess.check_output(["bash", "-eu", "-c", command], env=env | changes,
+                                               stdin=subprocess.DEVNULL, text=True).splitlines()
+
+            for name in ("gnome-text-editor", "libreoffice", "soffice", "localc"):
+                self.assertEqual(run(f"command -v {name} || echo absent", PATH=str(programs)), ["absent"])
+                app = programs / name
+                app.write_text('#!/bin/sh\nprintf "%s\\n" "${UserInstallation-unset}" "$XDG_DATA_HOME" "$DBUS_SESSION_BUS_ADDRESS" "$@"\n')
+                app.chmod(0o755)
+                command = f'env {name} "a file"'
+                normal = ["unset", "mine", "main", "a file"]
+                if name == "gnome-text-editor":
+                    private = ["unset", str(space / "editor"), "autolaunch:", "a file"]
+                else:
+                    private = [f"file://{space}/libreoffice", "mine", "main", "a file"]
+                    self.assertEqual(run(f"env {name} --headless")[0], "unset")
+                    self.assertEqual(run(command, UserInstallation="mine")[0], "mine")
+                self.assertEqual(run(command), private)
+                self.assertEqual(run(command, CODEX_THREAD_ID="", T3OS_SCREEN="launch :101", DISPLAY=":101"), private)
+                self.assertEqual(run(command, T3OS_DISPLAY=":99"), normal)
+                self.assertEqual(run(command, DISPLAY=":110"), normal)
+                self.assertEqual(run(f"env -u DISPLAY {name} 'a file'"), normal)
+                self.assertEqual(run(f"DISPLAY=:99 {command}"), normal)
+                self.assertEqual(run("env -u DISPLAY bash -c '" + command + "'"), normal)
+                self.assertEqual(run("T3OS_DISPLAY=:99 bash -c '" + command + "'"), normal)
+                own = home / name
+                own.symlink_to(app)
+                self.assertEqual(run(f"command -v {name}", PATH=f"{home}:{programs}"), [str(own)])
+            self.assertEqual(run('echo "${UserInstallation-unset} $XDG_DATA_HOME $DBUS_SESSION_BUS_ADDRESS"'),
+                             ["unset mine main"])
+
     def test_shell_follows_screen_without_replacing_user_environment(self):
         settings = json.loads((ROOT / "etc/claude-code/managed-settings.json").read_text())
         self.assertNotIn("CLAUDE_ENV_FILE", settings["env"])

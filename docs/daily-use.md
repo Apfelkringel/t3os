@@ -54,6 +54,9 @@ the setup.
   `vnc://t3os:5912` is screen 2.
 - Chrome on screen 1 saves downloads in `~/Downloads/screen-1/`, and so on. The files stay
   after the screen closes.
+- If you install LibreOffice or GNOME Text Editor, use `libreoffice` or `gnome-text-editor`
+  from the agent's shell or the desktop tool. Each private screen gets its own profile.
+  Save your files before the screen closes. Closing it deletes the profile and unsaved drafts.
 - For your own picture on all screens, save it on the PC as
   `~/.config/t3os/wallpaper.png`. New screens use it. For the main screen, also run
   `systemctl --user restart t3os-panel`.

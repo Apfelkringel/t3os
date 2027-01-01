@@ -32,3 +32,17 @@ if [[ $_t3os_key =~ ^[a-zA-Z0-9-]{1,64}$ ]]; then
   fi
 fi
 unset _t3os_key _t3os_display
+
+# Only wrap installed system apps. Keep a missing command missing and a user's own command first.
+_t3os_apps=/usr/local/lib/t3os/screen-apps
+if [[ -z ${T3OS_DISPLAY:-} && ${DISPLAY:-} == :1[0-9][0-9] && ${T3OS_SCREEN:-} == *" $DISPLAY" ]]; then
+  for _t3os_bin in "$_t3os_apps"/*; do
+    _t3os_app=${_t3os_bin##*/}
+    if [[ -x /usr/bin/$_t3os_app && :$PATH: != *":$_t3os_bin:"* && $(type -P "$_t3os_app") == "/usr/bin/$_t3os_app" ]]; then
+      export PATH="$_t3os_bin:$PATH"
+    fi
+  done
+else
+  while [[ ${PATH:-} == "$_t3os_apps/"*:* ]]; do PATH=${PATH#*:}; done
+fi
+unset _t3os_apps _t3os_app _t3os_bin
