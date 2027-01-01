@@ -39,8 +39,10 @@ sed -e 's|<name>Clearlooks</name>|<name>t3os</name>|' -e 's|<titleLayout>.*</tit
 # Dark apps, see 90_t3os.gschema.override and /etc/gtk-3.0/settings.ini.
 "$(command -v glib-compile-schemas || ls /usr/lib/*/glib-2.0/glib-compile-schemas)" /usr/share/glib-2.0/schemas
 # One directory per optional command so agent-shell.sh can put just the installed ones on PATH.
+apps=/usr/local/lib/t3os/screen-apps
+install -d -m 755 "$apps"
 for app in gnome-text-editor libreoffice soffice loffice localc lowriter loimpress lodraw lobase lomath; do
-  dir=/usr/local/lib/t3os/screen-apps/$app
+  dir=$apps/$app
   install -d -m 755 "$dir"
   ln -sfn ../../screen-app "$dir/$app"
 done

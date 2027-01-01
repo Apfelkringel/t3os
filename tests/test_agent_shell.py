@@ -19,9 +19,11 @@ class AgentShellTests(unittest.TestCase):
             programs.mkdir()
             (programs / "bash").symlink_to("/bin/bash")
             apps = home / "screen-apps"
+            apps.mkdir(mode=0o700)
             setup = (ROOT / "usr/local/sbin/t3os-desktop-setup").read_text()
-            links = setup[setup.index("for app in gnome-text-editor"):].split("\ndone", 1)[0] + "\ndone"
-            subprocess.run(["bash", "-ec", links.replace("/usr/local/lib/t3os", tmp)], check=True)
+            links = setup[setup.index("apps=/usr/local/lib/t3os/screen-apps"):].split("\ndone", 1)[0] + "\ndone"
+            subprocess.run(["bash", "-ec", "umask 077\n" + links.replace("/usr/local/lib/t3os", tmp)], check=True)
+            self.assertEqual(apps.stat().st_mode & 0o777, 0o755)
             helper = home / "screen-app"
             helper.write_text((ROOT / "usr/local/lib/t3os/screen-app").read_text().replace("/usr/bin/", f"{programs}/"))
             helper.chmod(0o755)
