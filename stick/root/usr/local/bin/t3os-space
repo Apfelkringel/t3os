@@ -43,7 +43,7 @@ import sys
 import threading
 import time
 from html import escape
-from stat import S_ISDIR, S_ISSOCK
+from stat import S_ISDIR, S_ISREG, S_ISSOCK
 
 DIR = "/tmp/t3os-spaces"
 SOCK = f"{DIR}/ctl.sock"
@@ -63,6 +63,10 @@ def display(n: int) -> str:
 
 def x_socket(n: int) -> str:
     return f"/tmp/.X11-unix/X{100 + n}"
+
+
+def x_lock(n: int) -> str:
+    return f"/tmp/.X{100 + n}-lock"
 
 
 def port(n: int) -> int:
@@ -305,6 +309,24 @@ def stop_slices(number: str) -> None:
         raise RuntimeError(f"Could not stop {unit}. Keeping the screen profiles.")
 
 
+def x_lock_blocks(path: str) -> bool:
+    """Xvnc would refuse to start because of this lock file. A killed X server leaves its file, and
+    later another process can get the PID in it. Xvnc itself replaces a file whose PID is gone."""
+    try:
+        st = os.lstat(path)
+        if S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+            with open(path, "rb") as f:
+                pid = f.read(11)
+            if len(pid) < 11:  # a power cut can leave an empty file. Xvnc replaces that too
+                return False
+            os.kill(int(pid), 0)
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    except (OSError, ValueError, OverflowError):  # a process of another account, or no PID
+        pass
+    return True
+
+
 def x_file_blocks(path: str) -> bool:
     """An X server uses this socket file, or it is something that we must not delete. A killed
     X server leaves its file. That one goes, because start() waits for the file of the new server."""
@@ -327,10 +349,11 @@ def x_file_blocks(path: str) -> bool:
 
 
 def taken(n: int) -> bool:
-    """Something else uses n: an X server, a program on its port, an agent that outlived the
-    last screen n, whose apps would open here, or files of that screen that nobody can delete."""
+    """Something else uses n: an X server, a lock file that stops a new one, a program on its port,
+    an agent that outlived the last screen n, whose apps would open here, or files of that screen
+    that nobody can delete."""
     path = x_socket(n)
-    if listens(n) or on_display(n, kept=True):
+    if listens(n) or x_lock_blocks(x_lock(n)) or on_display(n, kept=True):
         return True
     with socket.socket(socket.AF_UNIX) as probe:
         # An X server with its own /tmp can still hold the display's abstract socket.
@@ -401,6 +424,9 @@ class Spaces:
                 break
             time.sleep(0.1)
         else:
+            if subprocess.run(["systemctl", "--user", "is-active", "--quiet", x_unit]).returncode in (3, 4):
+                raise RuntimeError(f"the X server of {display(n)} did not start. Try again for another screen. "
+                                   f"Its log: journalctl --user -u {x_unit}")
             raise RuntimeError(f"Screen {display(n)} did not start")
         threading.Thread(target=keep_awake, args=(port(n),), daemon=True).start()
         # systemd stops units in the reverse order. Without this, the X server can go first, and
