@@ -76,6 +76,11 @@ If `/var/lib/t3os/history.jsonl` is missing, start it with this line, as root wi
    commit you checked. Stop on error.
    If the release changed, run `t3os update` and review the new release first.
 
+   **Switching from the official release?** Only if your user asked for the fork,
+   run `./stick/root/usr/local/bin/t3os update adopt <NEW>` instead. Use that same
+   copy of `t3os` for `update done` or `update stopped`. Only `done` marks this PC
+   as running the fork. For all later updates use `start`.
+
    Older versions ignore the argument. If `start` succeeds without printing a target,
    check `target.commit` on the last line of `/var/lib/t3os/history.jsonl`. If it
    differs from NEW, run `t3os update stopped "release changed before applying files"`

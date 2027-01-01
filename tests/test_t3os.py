@@ -550,7 +550,7 @@ class UpdateTests(CommandTests):
             self.assertEqual(self.run_command("update", "start", *args)[0], 1)
         self.assertEqual(len(self.lines()), 1)
 
-    def test_the_fork_records_only_the_reviewed_build_with_both_histories(self):
+    def fork_checkout(self):
         repo = self.tmp / "fork"
         repo.mkdir()
 
@@ -571,14 +571,49 @@ class UpdateTests(CommandTests):
         (repo / "bin").mkdir()
         (repo / "bin/fork-sync").touch()
         installed = commit("fork")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(repo)
+        return repo, git, commit, base, installed
+
+    def test_only_a_completed_switch_changes_an_official_install_to_a_fork(self):
+        _, git, _, base, edition = self.fork_checkout()
+        self.history.write_text(json.dumps({**INSTALL, "commit": base}) + "\n")
+        self.publish(OLD._replace(commit=base))
+        switch = ("update", "adopt", edition)
+        self.assertEqual(self.run_command(*switch)[0], 1, "unpublished")
+        git("update-ref", "refs/remotes/origin/edition", edition)
+        for args in (("start", edition), ("adopt",), ("adopt", base)):
+            self.assertEqual(self.run_command("update", *args)[0], 1)
+        self.assertEqual(len(self.lines()), 1)
+        code, out = self.run_command(*switch)
+        self.assertEqual(code, 0, out)
+        self.assertIn(edition, out)
+        self.assertNotIn("fork", self.lines()[-1])
+        self.assertTrue(self.lines()[-1]["target"]["fork"])
+        self.assertIn("origin/edition", self.run_command("update")[1])
+        self.assertEqual(self.run_command(*switch)[0], 1, "already open")
+        self.publish(NEW)
+        self.assertEqual(self.run_command("update", "start")[0], 1, "switch in progress")
+        self.assertEqual(self.run_command("update", "stopped", "before copying")[0], 0)
+        self.assertNotIn("fork", self.lines()[-1])
+        self.assertEqual(self.lines()[-1]["commit"], base)
+        self.publish(OLD._replace(commit=base))
+        self.assertEqual(self.run_command(*switch)[0], 0)
+        self.assertEqual(self.run_command("update", "done", stdin='{"applied":["files"]}')[0], 0)
+        self.assertTrue(self.lines()[-1]["fork"])
+        self.assertEqual(self.lines()[-1]["commit"], edition)
+        self.assertEqual(self.lines()[-1]["from"]["commit"], base)
+        self.assertIn("bin/fork-sync", self.run_command("update")[1])
+        self.assertEqual(self.run_command("update", "start", base)[0], 1)
+
+    def test_the_fork_records_only_the_reviewed_build_with_both_histories(self):
+        repo, git, commit, base, installed = self.fork_checkout()
+        version = repo / "VERSION"
         self.history.write_text(json.dumps({**INSTALL, "fork": True, "commit": installed}) + "\n")
         git("switch", "-q", "main")
         version.write_text(text(NEW).replace(NEW.commit, "$Format:%H$"))
         upstream = commit("release")
         self.publish(NEW._replace(commit=upstream))
-        previous = os.getcwd()
-        self.addCleanup(os.chdir, previous)
-        os.chdir(repo)
         git("update-ref", "refs/remotes/origin/edition", upstream)
         self.assertEqual(self.run_command("update", "start", upstream)[0], 1)
         git("switch", "-q", "edition")
