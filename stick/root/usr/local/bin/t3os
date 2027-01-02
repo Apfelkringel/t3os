@@ -1674,7 +1674,7 @@ def listening_tcp_entries() -> List[dict]:
         port = int(port_str)
         if not (1 <= port <= 65535):
             continue
-        addr = sanitize_cdp_field(raw_host.split("%", 1)[0], 45) or "*"
+        addr = sanitize_cdp_field(raw_host.strip("[]").split("%", 1)[0], 45) or "*"
         owners = re.findall(r'\("([^"\n]*)",pid=(\d+),fd=\d+\)', line)
         if not owners:
             fallback_pids = re.findall(r"pid=(\d+)", line)
@@ -1715,12 +1715,13 @@ def format_port_rows(rows: List[dict]) -> List[str]:
 def ports_command(args: argparse.Namespace) -> None:
     if args.free and args.port is not None:
         raise Stop("Use either `t3os ports <port>` or `t3os ports --free`, not both.")
-    if not args.free and args.count != 1:
+    if not args.free and args.count is not None:
         raise Stop("--count only applies with --free.")
     if args.port is not None and not (1 <= args.port <= 65535):
         raise Stop("Port must be between 1 and 65535.")
     if args.free:
-        for port in free_loopback_ports(args.count):
+        count = 1 if args.count is None else args.count
+        for port in free_loopback_ports(count):
             print(port)
         return
     entries = listening_tcp_entries()
@@ -2343,7 +2344,7 @@ def parse(argv: List[str]) -> argparse.Namespace:
                                        "inspect a single port, or print free dual-stack loopback ports.")
     sub.add_argument("port", nargs="?", type=int, help="inspect a single TCP port (1-65535)")
     sub.add_argument("--free", action="store_true", help="print free dual-stack loopback port(s)")
-    sub.add_argument("-n", "--count", type=int, default=1, help="number of free ports to print with --free (1-50)")
+    sub.add_argument("-n", "--count", type=int, default=None, help="number of free ports to print with --free (1-50)")
     sub.set_defaults(run=ports_command)
 
     sub = verbs.add_parser("browser", help="start, inspect and stop the persistent CDP agent browser",
