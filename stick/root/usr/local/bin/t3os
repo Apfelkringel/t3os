@@ -24,35 +24,27 @@ Python standard library only. The tests also run on Python 3.9 (macOS).
 
 from __future__ import annotations
 
-import argparse
+import os
+import sys
+
+if __name__ == "__main__" and sys.argv[1:2] == ["doctor"]:
+    os.execv("/usr/local/bin/t3os-doctor", ["/usr/local/bin/t3os-doctor", *sys.argv[2:]])
+
 import contextlib
 import errno
-import fcntl
-import hashlib
-import importlib.machinery
-import importlib.util
 import io
 import json
-import os
-import pwd
 import re
-import secrets
-import shlex
 import shutil
 import signal
 import socket
 import stat
 import subprocess
-import sys
-import tarfile
-import tempfile
 import time
-import zlib
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
-from urllib.parse import quote, urlencode
-import urllib.request
 
 GITHUB = "https://github.com/pingdotgg/t3os/releases"
 INGEST = "https://ingest.t3.codes/v2/events"
@@ -214,6 +206,8 @@ def folder(path: Path) -> Copy:
 
 
 def tarball(source: Path | bytes) -> Copy:
+    import tarfile
+    import zlib
     try:
         with (io.BytesIO(source) if isinstance(source, bytes) else source.open("rb")) as file, \
                 tarfile.open(fileobj=file) as tar:
@@ -541,6 +535,9 @@ def wifi_secrets(text: str) -> List[str]:
 
 def masker() -> Callable[[str], str]:
     """The rules of `t3os-doctor --share`, plus what else is private on this PC."""
+    import importlib.machinery
+    import importlib.util
+    import pwd
     if not DOCTOR.exists():
         raise Stop(f"{DOCTOR} is missing. It masks private text, so no report was saved.")
     loader = importlib.machinery.SourceFileLoader("t3os_doctor", str(DOCTOR))
@@ -602,6 +599,7 @@ def read_drafts() -> List[dict]:
 
 
 def save(draft: dict) -> None:
+    import tempfile
     DRAFTS.mkdir(parents=True, exist_ok=True)
     path = DRAFTS / f"{draft['id']}.json"
     file = tempfile.NamedTemporaryFile(mode="w", dir=DRAFTS, delete=False)
@@ -655,6 +653,7 @@ def block(name: str, report: dict) -> str:
 
 def issue_link(report: dict) -> str:
     """A new issue with the report in it, or with its start when the whole text is too long for a URL."""
+    from urllib.parse import urlencode
     what = "\n\n".join(f"**{key.capitalize()}**\n{report[key]}" for key in ("actual", "expected", "workaround") if report[key])
     fields = {"template": "bug_report.yml", "title": f"{report['area']}: {report['actual'].splitlines()[0][:60]}",
               "version": f"{report['version']} ({(report['commit'] or 'unknown')[:7]})",
@@ -717,6 +716,8 @@ def draft_report(args: argparse.Namespace) -> None:
         "installedModified": bool(first.get("modified")),
         "updates": sum(e.get("kind") == "updated" for e in entries),
         "hardware": hardware(), "kernel": os.uname().release}
+    import fcntl
+    import hashlib
     # The same report gets the same ID, so a loop makes one draft.
     name = hashlib.sha256(json.dumps(report).encode()).hexdigest()[:6]
     draft = saved_draft(name)
@@ -752,6 +753,7 @@ Then wait. Yes: t3os feedback send {name}. No: t3os feedback drop {name}. No ans
 
 def uuid7() -> str:
     """The intake takes only version 7. Python has it from 3.14."""
+    import secrets
     value = (int(time.time() * 1000) << 80 | secrets.randbits(80)) & ~(0xF << 76 | 0x3 << 62) | 0x7 << 76 | 0x2 << 62
     text = f"{value:032x}"
     return "-".join((text[:8], text[8:12], text[12:16], text[16:20], text[20:]))
@@ -992,6 +994,7 @@ def notice_state(**change) -> dict:
 
     if not change:
         return read()
+    import fcntl
     CACHE.mkdir(parents=True, exist_ok=True)
     # Lock a stable file: each writer replaces notice.json with a new inode.
     with (CACHE / "notice.lock").open("a") as lock:
@@ -1055,6 +1058,7 @@ def run_unit(name: str) -> str:
 
 
 def auto_run_name(command: List[str]) -> str:
+    import secrets
     base = re.sub(r"[^A-Za-z0-9_-]+", "-", Path(command[0]).name).strip("-_")[:24] or "job"
     if not base[0].isalnum():
         base = "job-" + base
@@ -1256,6 +1260,7 @@ def listening_ports_by_unit(unit_pids: Dict[str, str]) -> Dict[str, List[str]]:
 
 
 def run_list(_: argparse.Namespace) -> None:
+    import shlex
     require_systemd_run()
     units = run_units()
     if not units:
@@ -1336,6 +1341,7 @@ def run_command(args: argparse.Namespace) -> None:
 
 
 def cdp_request(path: str, method: str = "GET", timeout: float = 2.0) -> Tuple[int, bytes]:
+    import urllib.request
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(f"{BROWSER_CDP_URL}{path}", method=method)
     with opener.open(req, timeout=timeout) as reply:
@@ -1569,6 +1575,7 @@ def browser_reset(_: argparse.Namespace) -> None:
     old_ids = [p["id"] for p in pages if isinstance(p.get("id"), str) and p["id"] and p["id"] != new_id]
     closed = 0
     failed_ids: List[str] = []
+    from urllib.parse import quote
     for tid in old_ids:
         try:
             status, _ = cdp_request(f"/json/close/{quote(tid, safe='')}", method="GET", timeout=3.0)
@@ -1769,6 +1776,21 @@ def open_user_paths() -> List[str]:
     return held
 
 
+def build_held_ancestors(held: List[str]) -> set:
+    ancestors = set()
+    sep = os.sep
+    for raw in held:
+        ancestors.add(raw)
+        idx = raw.rfind(sep)
+        while idx > 0:
+            parent = raw[:idx]
+            if parent in ancestors:
+                break
+            ancestors.add(parent)
+            idx = parent.rfind(sep)
+    return ancestors
+
+
 def path_is_held(target: Path, held: List[str]) -> bool:
     prefix = str(target)
     slash = prefix + os.sep
@@ -1783,18 +1805,70 @@ def path_size_and_latest_mtime(path: Path) -> Tuple[int, float]:
     total = st.st_size
     latest = st.st_mtime
     if stat.S_ISDIR(st.st_mode):
-        for root, dirs, files in os.walk(path, followlinks=False):
-            for name in files + dirs:
-                with contextlib.suppress(OSError):
-                    fst = os.lstat(os.path.join(root, name))
+        stack = [str(path)]
+        while stack:
+            cur = stack.pop()
+            with contextlib.suppress(OSError), os.scandir(cur) as entries:
+                for entry in entries:
+                    try:
+                        fst = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
                     total += fst.st_size
                     if fst.st_mtime > latest:
                         latest = fst.st_mtime
+                    if stat.S_ISDIR(fst.st_mode):
+                        stack.append(entry.path)
     return total, latest
+
+
+def scan_node_cache_dir(child: Path, uid: int, now: float, min_age_s: float,
+                        held_set: set) -> Tuple[int, float, int, int]:
+    """Single-pass scan of a node-compile-cache version folder."""
+    try:
+        st = child.lstat()
+    except OSError:
+        return 0, 0.0, 0, 0
+    total = st.st_size
+    latest = st.st_mtime
+    stale_bytes = 0
+    stale_files = 0
+    sub_stack: List[str] = []
+    with contextlib.suppress(OSError), os.scandir(child) as entries:
+        for entry in entries:
+            try:
+                fst = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            total += fst.st_size
+            if fst.st_mtime > latest:
+                latest = fst.st_mtime
+            if stat.S_ISDIR(fst.st_mode):
+                sub_stack.append(entry.path)
+            elif (stat.S_ISREG(fst.st_mode) and fst.st_uid == uid
+                  and now - fst.st_mtime >= min_age_s
+                  and entry.path not in held_set):
+                stale_bytes += fst.st_size
+                stale_files += 1
+    while sub_stack:
+        cur = sub_stack.pop()
+        with contextlib.suppress(OSError), os.scandir(cur) as entries:
+            for entry in entries:
+                try:
+                    fst = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                total += fst.st_size
+                if fst.st_mtime > latest:
+                    latest = fst.st_mtime
+                if stat.S_ISDIR(fst.st_mode):
+                    sub_stack.append(entry.path)
+    return total, latest, stale_bytes, stale_files
 
 
 def any_process_running(names: Tuple[str, ...]) -> bool:
     """True when any other running process matches names by command, runner, or `python -m`."""
+    import shlex
     try:
         proc = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, errors="replace", timeout=5)
     except (OSError, subprocess.TimeoutExpired):
@@ -1915,18 +1989,24 @@ def live_unix_sockets() -> Optional[set]:
     return paths
 
 
-def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> bool:
+def expand_live_sockets(live_sockets: Optional[set]) -> Optional[set]:
+    if live_sockets is None:
+        return None
+    expanded = set(live_sockets)
+    for sock_path in live_sockets:
+        if sock_path.startswith("/"):
+            expanded.add(os.path.normpath(sock_path))
+            with contextlib.suppress(OSError):
+                expanded.add(os.path.realpath(sock_path))
+    return expanded
+
+
+def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None, *, _expanded: bool = False) -> bool:
     """True when folder contains any live (or unverifiable) Unix domain socket."""
     if live_sockets is None:
         live_sockets = live_unix_sockets()
-    expanded_live: Optional[set] = None
-    if live_sockets is not None:
-        expanded_live = set(live_sockets)
-        for sock_path in live_sockets:
-            if sock_path.startswith("/"):
-                expanded_live.add(os.path.normpath(sock_path))
-                with contextlib.suppress(OSError):
-                    expanded_live.add(os.path.realpath(sock_path))
+        _expanded = False
+    expanded_live = live_sockets if _expanded else expand_live_sockets(live_sockets)
     folder_candidates = {str(folder), os.path.normpath(str(folder))}
     with contextlib.suppress(OSError):
         folder_candidates.add(os.path.realpath(str(folder)))
@@ -1996,7 +2076,7 @@ def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> boo
 def tmp_min_age(name: str, min_tmp_age_s: float = CLEAN_MIN_TMP_AGE_S,
                 min_dead_browser_age_s: float = CLEAN_MIN_DEAD_BROWSER_AGE_S) -> float:
     """Dead ephemeral browser sockets/profiles expire sooner than test artifacts."""
-    if any(name.startswith(p) for p in CLEAN_DEAD_BROWSER_PREFIXES + CLEAN_FILE_PREFIXES):
+    if name.startswith(CLEAN_DEAD_BROWSER_PREFIXES) or name.startswith(CLEAN_FILE_PREFIXES):
         return min(min_tmp_age_s, min_dead_browser_age_s)
     return min_tmp_age_s
 
@@ -2012,32 +2092,33 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
     now = time.time()
     held = open_user_paths()
     held_set = set(held)
-    live_sockets = live_unix_sockets()
+    held_ancestors = build_held_ancestors(held)
+    live_sockets = expand_live_sockets(live_unix_sockets())
     items: List[Tuple[str, Path, int]] = []
     if tmp_dir.is_dir():
         with contextlib.suppress(OSError), os.scandir(tmp_dir) as entries:
             for entry in entries:
-                is_dir_prefix = any(entry.name.startswith(p) for p in CLEAN_PREFIXES)
-                is_file_prefix = any(entry.name.startswith(p) for p in CLEAN_FILE_PREFIXES)
+                is_dir_prefix = entry.name.startswith(CLEAN_PREFIXES)
+                is_file_prefix = entry.name.startswith(CLEAN_FILE_PREFIXES)
                 if not (is_dir_prefix or is_file_prefix):
                     continue
                 target = Path(entry.path)
                 try:
-                    st = target.lstat()
+                    st = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
                 if st.st_uid != uid:
                     continue
                 entry_min_age = tmp_min_age(entry.name, min_tmp_age_s, min_dead_browser_age_s)
                 if stat.S_ISDIR(st.st_mode) and is_dir_prefix:
-                    if dir_has_live_socket(target, live_sockets):
+                    if dir_has_live_socket(target, live_sockets, _expanded=True):
                         continue
                     size, latest = path_size_and_latest_mtime(target)
-                    if now - latest < entry_min_age or path_is_held(target, held):
+                    if now - latest < entry_min_age or entry.path in held_ancestors:
                         continue
                     items.append(("tmp", target, size))
                 elif stat.S_ISREG(st.st_mode) and is_file_prefix:
-                    if now - st.st_mtime < entry_min_age or str(target) in held_set:
+                    if now - st.st_mtime < entry_min_age or entry.path in held_set:
                         continue
                     items.append(("tmp-file", target, st.st_size))
         node_cache = tmp_dir / "node-compile-cache"
@@ -2049,32 +2130,20 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
         if nc_ok:
             with contextlib.suppress(OSError), os.scandir(node_cache) as entries:
                 for entry in entries:
-                    child = Path(entry.path)
                     try:
-                        st = child.lstat()
+                        st = entry.stat(follow_symlinks=False)
                     except OSError:
                         continue
                     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
                         continue
-                    size, latest = path_size_and_latest_mtime(child)
-                    if now - latest >= min_node_cache_age_s and not path_is_held(child, held):
+                    child = Path(entry.path)
+                    size, latest, stale_bytes, stale_files = scan_node_cache_dir(
+                        child, uid, now, min_node_cache_age_s, held_set
+                    )
+                    if now - latest >= min_node_cache_age_s and entry.path not in held_ancestors:
                         items.append(("node-cache", child, size))
-                    elif str(child) not in held_set:
-                        stale_bytes = 0
-                        stale_files = 0
-                        with contextlib.suppress(OSError), os.scandir(child) as c_entries:
-                            for ce in c_entries:
-                                try:
-                                    cst = ce.stat(follow_symlinks=False)
-                                except OSError:
-                                    continue
-                                if (stat.S_ISREG(cst.st_mode) and cst.st_uid == uid
-                                        and now - cst.st_mtime >= min_node_cache_age_s
-                                        and ce.path not in held_set):
-                                    stale_bytes += cst.st_size
-                                    stale_files += 1
-                        if stale_files > 0:
-                            items.append(("node-cache-files", child, stale_bytes))
+                    elif entry.path not in held_set and stale_files > 0:
+                        items.append(("node-cache-files", child, stale_bytes))
 
     if not git_is_running():
         roots = [home / name for name in CLEAN_CODE_ROOTS]
@@ -2100,7 +2169,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                             st = pack.lstat()
                             k = (st.st_dev, st.st_ino)
                             if stat.S_ISREG(st.st_mode) and st.st_uid == uid and k not in seen_inodes and now - st.st_mtime >= min_pack_age_s:
-                                if not path_is_held(pack, held):
+                                if str(pack) not in held_ancestors:
                                     seen_inodes.add(k)
                                     items.append(("git-tmp-pack", pack, st.st_size))
                     for lock in [git / "index.lock", *(git / "worktrees").glob("*/index.lock")]:
@@ -2108,7 +2177,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                             st = lock.lstat()
                             k = (st.st_dev, st.st_ino)
                             if stat.S_ISREG(st.st_mode) and st.st_uid == uid and k not in seen_inodes and now - st.st_mtime >= min_lock_age_s:
-                                if not path_is_held(lock, held):
+                                if str(lock) not in held_ancestors:
                                     seen_inodes.add(k)
                                     items.append(("git-lock", lock, st.st_size))
                 elif is_file:
@@ -2122,7 +2191,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                             st = lock.lstat()
                             k = (st.st_dev, st.st_ino)
                             if stat.S_ISREG(st.st_mode) and st.st_uid == uid and k not in seen_inodes and now - st.st_mtime >= min_lock_age_s:
-                                if not path_is_held(lock, held):
+                                if str(lock) not in held_ancestors:
                                     seen_inodes.add(k)
                                     items.append(("git-lock", lock, st.st_size))
                 if not (is_dir or is_file) and depth < 4:
@@ -2311,7 +2380,24 @@ def clean(args: argparse.Namespace) -> None:
 # -------------------------------------------------------------------- main
 
 
-def parse(argv: List[str]) -> argparse.Namespace:
+def parse(argv: List[str]):
+    # Fast-path hot subcommands so SessionStart hooks and CLI probes skip building 28 argparse parsers.
+    fast = {
+        ("update", "--notice"): SimpleNamespace(verb="update", action="show", text=None, notice=True, run=update),
+        ("info",): SimpleNamespace(verb="info", run=info),
+        ("ports",): SimpleNamespace(verb="ports", port=None, free=False, count=None, run=ports_command),
+        ("ports", "--free"): SimpleNamespace(verb="ports", port=None, free=True, count=None, run=ports_command),
+        ("clean",): SimpleNamespace(verb="clean", apply=False, caches=False, run=clean),
+        ("clean", "--apply"): SimpleNamespace(verb="clean", apply=True, caches=False, run=clean),
+        ("run", "list"): SimpleNamespace(verb="run", action="list", run=run_command),
+        ("browser", "status"): SimpleNamespace(verb="browser", action="status", run=browser_command),
+        ("browser", "tabs"): SimpleNamespace(verb="browser", action="tabs", run=browser_command),
+        ("browser", "url"): SimpleNamespace(verb="browser", action="url", run=browser_command),
+    }
+    hit = fast.get(tuple(argv))
+    if hit is not None:
+        return hit
+    import argparse
     about = (__doc__ or "").split("\n\n")
     parser = argparse.ArgumentParser(prog="t3os", description="\n\n".join((about[0], *about[2:4])),
                                      formatter_class=argparse.RawDescriptionHelpFormatter)

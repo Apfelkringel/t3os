@@ -2054,6 +2054,56 @@ class UpdateTests(CommandTests):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.bind(("127.0.0.1", p))
 
+    def test_clean_fast_helpers_and_parse_fast_paths_preserve_exact_semantics(self):
+        # build_held_ancestors matches path_is_held on nested and double-slash paths.
+        held = ["/tmp/a/b/c", "/tmp/x//y/z", "/tmp/only"]
+        ancestors = t3os.build_held_ancestors(held)
+        for target in ("/tmp/a", "/tmp/a/b", "/tmp/a/b/c", "/tmp/x", "/tmp/only", "/tmp/other", "/tmp/ab"):
+            self.assertEqual(
+                target in ancestors,
+                t3os.path_is_held(Path(target), held),
+                target,
+            )
+
+        # scan_node_cache_dir matches two-pass size, latest mtime, and top-level stale file totals.
+        root = self.tmp / "node-cache-single"
+        sub = root / "nested"
+        sub.mkdir(parents=True)
+        now = time.time()
+        old_t = now - 5 * 86400
+        fresh_t = now - 60
+        f_old = root / "old.cache"
+        f_old.write_bytes(b"a" * 120)
+        os.utime(f_old, (old_t, old_t))
+        f_held = root / "held.cache"
+        f_held.write_bytes(b"b" * 200)
+        os.utime(f_held, (old_t, old_t))
+        f_nested = sub / "fresh.cache"
+        f_nested.write_bytes(b"c" * 80)
+        os.utime(f_nested, (fresh_t, fresh_t))
+        total, latest, stale_bytes, stale_files = t3os.scan_node_cache_dir(
+            root, os.getuid(), now, 3 * 86400, {str(f_held)}
+        )
+        ref_total, ref_latest = t3os.path_size_and_latest_mtime(root)
+        self.assertEqual((total, latest), (ref_total, ref_latest))
+        self.assertEqual((stale_bytes, stale_files), (120, 1))
+
+        # Fast-path parse returns the exact same verb/flags/handler as argparse.
+        for argv, attrs in (
+            (["update", "--notice"], {"verb": "update", "action": "show", "text": None, "notice": True, "run": t3os.update}),
+            (["ports"], {"verb": "ports", "port": None, "free": False, "count": None, "run": t3os.ports_command}),
+            (["ports", "--free"], {"verb": "ports", "port": None, "free": True, "count": None, "run": t3os.ports_command}),
+            (["clean"], {"verb": "clean", "apply": False, "caches": False, "run": t3os.clean}),
+            (["clean", "--apply"], {"verb": "clean", "apply": True, "caches": False, "run": t3os.clean}),
+            (["run", "list"], {"verb": "run", "action": "list", "run": t3os.run_command}),
+            (["browser", "status"], {"verb": "browser", "action": "status", "run": t3os.browser_command}),
+            (["browser", "tabs"], {"verb": "browser", "action": "tabs", "run": t3os.browser_command}),
+            (["info"], {"verb": "info", "run": t3os.info}),
+        ):
+            parsed = t3os.parse(argv)
+            for k, v in attrs.items():
+                self.assertEqual(getattr(parsed, k), v, (argv, k))
+
 
 class DoctorTests(unittest.TestCase):
     def test_local_probe_has_what_ssh_gives(self):

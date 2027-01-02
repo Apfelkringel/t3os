@@ -767,6 +767,21 @@ class ScreenControlTests(unittest.TestCase):
         self.assertEqual(status, doctor.WARN)
         self.assertEqual(detail, "user manager degraded (failed: a.service, b.service, c.service (+1 more))")
 
+    def test_tools_python_single_probe_reports_missing_modules_and_failures(self):
+        box = mock.Mock(env={})
+        box.which.return_value = None
+        self.assertEqual(doctor.tools_python(box), (doctor.FAIL, "no python3"))
+        box.which.return_value = "/usr/bin/python3"
+        for reply, expected in (
+            ((0, "[]\n", ""), (doctor.OK, "pip and venv")),
+            ((0, '["pip"]\n', ""), (doctor.WARN, "python3 has no pip")),
+            ((0, '["pip", "venv"]\n', ""), (doctor.WARN, "python3 has no pip or venv")),
+            ((1, "", "boom"), (doctor.WARN, "python3 failed to check pip and venv")),
+            ((0, "not-json", ""), (doctor.WARN, "python3 failed to check pip and venv")),
+        ):
+            with self.subTest(reply=reply), mock.patch.object(doctor, "run", return_value=reply):
+                self.assertEqual(doctor.tools_python(box), expected)
+
     def test_t3os_needs_the_commands_the_desktop_server_runs(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "MANIFEST", Path(tmp, "AGENTS.md")):
             box = object.__new__(doctor.Box)

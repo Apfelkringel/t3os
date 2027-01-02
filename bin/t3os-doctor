@@ -18,10 +18,7 @@ the file Python 3.9 compatible (macOS system python3) and standard library only.
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import email.utils
-import ipaddress
 import json
 import math
 import os
@@ -36,9 +33,7 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import time
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -427,6 +422,7 @@ def boot_clock(box: Box) -> Result:
         if rc != 0 or not timing or len(dates) != 1 or (ages and [a.strip() for a in ages] != ["0"]):
             continue
         try:
+            import email.utils
             local = start + (float(timing.group(1)) + float(timing.group(2))) / 2
             remote = email.utils.parsedate_to_datetime(dates[0].strip())
             if remote.tzinfo is None:
@@ -743,10 +739,29 @@ def tools_python(box: Box) -> Result:
     python = box.which("python3")
     if not python:
         return FAIL, "no python3"
-    missing = [name for name, cmd in (("pip", ["-m", "pip", "--version"]),
-                                      ("venv", ["-c", "import ensurepip, venv"]))
-               if run([python] + cmd, env=box.env)[0] != 0]
-    return (WARN, "python3 has no " + " or ".join(missing)) if missing else (OK, "pip and venv")
+    probe_code = (
+        "import json\n"
+        "missing = []\n"
+        "try:\n"
+        "    import pip\n"
+        "except Exception:\n"
+        "    missing.append('pip')\n"
+        "try:\n"
+        "    import ensurepip, venv\n"
+        "except Exception:\n"
+        "    missing.append('venv')\n"
+        "print(json.dumps(missing))\n"
+    )
+    rc, out, _ = run([python, "-c", probe_code], env=box.env)
+    if rc != 0:
+        return WARN, "python3 failed to check pip and venv"
+    try:
+        missing = json.loads(out)
+    except ValueError:
+        return WARN, "python3 failed to check pip and venv"
+    if not isinstance(missing, list):
+        return WARN, "python3 failed to check pip and venv"
+    return (WARN, "python3 has no " + " or ".join(str(m) for m in missing)) if missing else (OK, "pip and venv")
 
 
 # shell: one shell environment
@@ -1004,6 +1019,7 @@ def browser_click(cmd: List[str], env: Dict[str, str]) -> str:
     Chrome's DevTools pipe uses fds 3 and 4 and NUL-delimited JSON. No open
     port, project dependencies or access to a running user's browser.
     """
+    import tempfile
     launch = ["sh", "-c", 'exec "$@" 3<&0 4>&1 </dev/null >/dev/null', "sh", *cmd]
     with tempfile.TemporaryFile() as log, subprocess.Popen(
         launch, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
@@ -1084,6 +1100,7 @@ def screen_browser(box: Box) -> Result:
         return FAIL, "no Chromium: agents download one at run time, which fails on some networks"
     revision, headless, exe = max(found) if found else (0, False, system)
     what = f"Chromium {revision}" if revision else Path(exe).name
+    import tempfile
     with tempfile.TemporaryDirectory(prefix="t3os-doctor-") as profile:
         cmd = [exe] + ([] if headless else ["--headless=new"]) + [
             "--no-first-run", "--disable-background-networking", "--use-mock-keychain",
@@ -1106,6 +1123,7 @@ def screen_agent_browser(box: Box) -> Result:
             if sep and port == str(CDP_PORT) and not loopback_host(host):
                 return FAIL, f"CDP on port {CDP_PORT} listens outside loopback ({host})"
     try:
+        import urllib.request
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=2) as reply:
             if reply.status == 200:
@@ -1126,6 +1144,7 @@ def screen_agent_browser(box: Box) -> Result:
 
 def loopback_host(host: str) -> bool:
     """Whether an `ss` local address listens on loopback only."""
+    import ipaddress
     try:
         addr = ipaddress.ip_address(host.split("%", 1)[0].strip("[]"))
     except ValueError:
@@ -1525,7 +1544,15 @@ def jobs_t3_connect_log(box: Box) -> Result:
     except (ValueError, KeyError, TypeError):
         return WARN, "cannot read T3 Connect settings"
     log = box.t3 / "userdata/logs/boot-service.log"
-    _, recent, _ = run(["tail", "-c", "1048576", str(log)], timeout=3)
+    try:
+        with log.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            if size > 1_048_576:
+                fh.seek(size - 1_048_576)
+            recent = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        recent = ""
     return connect_log_status(recent)
 
 
@@ -1699,7 +1726,7 @@ TMP_CLEAN_PREFIXES = (
 
 
 def is_cleanable_tmp_entry(name: str) -> bool:
-    return name == "node-compile-cache" or any(name.startswith(p) for p in TMP_CLEAN_PREFIXES)
+    return name == "node-compile-cache" or name.startswith(TMP_CLEAN_PREFIXES)
 
 
 def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, int, bool, bool]:
@@ -2070,7 +2097,8 @@ def limits_git_locks(box: Box) -> Result:
 def probe() -> dict:
     box = Box()
     results: Dict[str, Result] = {}
-    with ThreadPoolExecutor(len(CHECKS)) as pool:
+    workers = min(16, max(8, (os.cpu_count() or 4) * 2))
+    with ThreadPoolExecutor(workers) as pool:
         futures = {f"{g}.{n}": pool.submit(fn, box) for g, n, fn in CHECKS}
         for key, future in futures.items():
             try:
@@ -2295,6 +2323,10 @@ def render(hosts: List[dict], color: bool) -> str:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--probe"]:
+        print("T3RESULT " + json.dumps(probe()), flush=True)
+        return 0
+    import argparse
     parser = argparse.ArgumentParser(description="Check that boxes are ready for unattended agent work.")
     parser.add_argument("hosts", nargs="*", help="SSH targets; `local` is this box (default)")
     parser.add_argument("--json", action="store_true", help="print the full result as JSON")
