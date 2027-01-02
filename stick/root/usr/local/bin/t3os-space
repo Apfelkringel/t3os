@@ -694,16 +694,25 @@ def main() -> None:
         for n, label in live().items():
             print(f"{n}\t{display(int(n))}\t{port(int(n))}\t{label}")
     elif cmd == "when-idle" and len(sys.argv) > 2:
+        deadline = time.monotonic() + 10.0
+        conn = None
         for _ in range(100):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             if os.path.exists(SOCK):
-                with contextlib.suppress(FileNotFoundError, ConnectionRefusedError):
-                    conn = connect(timeout=10.0)
+                with contextlib.suppress(FileNotFoundError, ConnectionRefusedError, TimeoutError):
+                    conn = connect(timeout=min(remaining, 10.0))
                     break
             time.sleep(0.1)
-        else:
+        if conn is None:
             sys.exit("The screen service did not start within 10 seconds. Check t3os-spaced and retry setup.")
         with conn:
-            reply = request(conn, {"op": "reserve"})
+            conn.settimeout(10.0)
+            try:
+                reply = request(conn, {"op": "reserve"})
+            except (OSError, ValueError) as e:
+                sys.exit(f"The screen service did not answer a restart check ({e}). Check t3os-spaced and retry setup.")
             if reply.get("ok") is not True:
                 if reply.get("error") == "bad request reserve":
                     sys.exit("This older screen service cannot reserve a restart. Reboot when idle, then retry setup.")

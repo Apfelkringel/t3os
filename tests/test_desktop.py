@@ -198,14 +198,41 @@ class DesktopTests(unittest.TestCase):
                 release.set()
                 worker.join(5)
 
-            # EOF from daemon raises ConnectionError rather than JSONDecodeError.
+            # EOF after reading the request reaches request()'s `if not line` guard (not BrokenPipeError on sendall).
             a, b = socket.socketpair()
-            b.close()
+
+            def close_after_read():
+                with b, b.makefile() as incoming:
+                    incoming.readline()
+
+            closer = threading.Thread(target=close_after_read, daemon=True)
+            closer.start()
             try:
-                with self.assertRaises(ConnectionError):
+                with self.assertRaisesRegex(ConnectionError, "closed the connection"):
                     space.request(a, {"op": "list"})
             finally:
                 a.close()
+                closer.join(5)
+
+            # when-idle exits cleanly (not a traceback) on connect TimeoutError or reserve TimeoutError.
+            with mock.patch.object(space, "DIR", tmp), \
+                    mock.patch.object(space, "SOCK", sock_path), \
+                    mock.patch.object(space, "connect", side_effect=TimeoutError("timed out")), \
+                    mock.patch.object(space.time, "sleep"), \
+                    mock.patch.object(space.time, "monotonic", side_effect=[0.0, 0.1, 11.0]), \
+                    mock.patch.object(sys, "argv", ["t3os-space", "when-idle", "true"]):
+                with self.assertRaises(SystemExit) as stopped:
+                    space.main()
+                self.assertIn("did not start within 10 seconds", str(stopped.exception))
+
+            with mock.patch.object(space, "DIR", tmp), \
+                    mock.patch.object(space, "SOCK", sock_path), \
+                    mock.patch.object(space, "connect"), \
+                    mock.patch.object(space, "request", side_effect=TimeoutError("stalled")), \
+                    mock.patch.object(sys, "argv", ["t3os-space", "when-idle", "true"]):
+                with self.assertRaises(SystemExit) as stopped:
+                    space.main()
+                self.assertIn("did not answer a restart check", str(stopped.exception))
 
     def test_chrome_fills_the_screen_unless_the_caller_sets_a_size(self):
         script = (ROOT / "usr/local/bin/google-chrome").read_text().replace("exec /usr/bin/google-chrome-stable", "echo")
@@ -449,6 +476,7 @@ class SpaceDaemonTests(unittest.TestCase):
         self.mocks = mocks.start()
         self.space.x_runs = mock.Mock(return_value=True)
         self.mocks["on_display"].return_value = {}
+        self.mocks["time"].monotonic.side_effect = time.monotonic
         self.mocks["subprocess"].run.return_value = mock.Mock(stdout="", returncode=0)
         self.mocks["subprocess"].TimeoutExpired = subprocess.TimeoutExpired
         self.addCleanup(mocks.stop)

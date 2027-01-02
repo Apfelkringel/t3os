@@ -1085,17 +1085,17 @@ def run_meta(name: str) -> dict:
         return {}
 
 
-def run_unit_properties(unit: str) -> Dict[str, str]:
-    """Read ActiveState, Result, and ExecMainStatus for a user unit."""
+def run_unit_properties(unit: str) -> Optional[Dict[str, str]]:
+    """Read ActiveState, Result, and ExecMainStatus for a user unit, or None on error."""
     try:
         proc = subprocess.run(
             ["systemctl", "--user", "show", unit, "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus"],
             capture_output=True, text=True, errors="replace", timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return {}
+        return None
     if proc.returncode != 0:
-        return {}
+        return None
     props: Dict[str, str] = {}
     for line in proc.stdout.splitlines():
         key, sep, value = line.partition("=")
@@ -1105,12 +1105,14 @@ def run_unit_properties(unit: str) -> Dict[str, str]:
 
 
 def run_unit_is_live(unit: str) -> bool:
-    """True when the unit is active, activating, reloading, or deactivating."""
+    """True when the unit is active, activating, reloading, or deactivating. Fails closed on errors."""
     try:
         proc = subprocess.run(["systemctl", "--user", "is-active", unit],
                               capture_output=True, text=True, errors="replace", timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    except subprocess.TimeoutExpired:
+        raise Stop(f"Timed out checking whether {unit} is already running.") from None
+    except OSError as err:
+        raise Stop(f"Could not check whether {unit} is already running: {err.strerror or err}") from None
     return proc.returncode == 0 or proc.stdout.strip() in ("active", "activating", "reloading", "deactivating")
 
 
@@ -1167,9 +1169,15 @@ def run_start(args: argparse.Namespace) -> None:
         time.sleep(RUN_START_SETTLE_S)
     deadline = time.monotonic() + RUN_START_WAIT_S
     props = run_unit_properties(unit)
-    while props.get("ActiveState") == "activating" and time.monotonic() < deadline:
+    while props is not None and props.get("ActiveState") == "activating" and time.monotonic() < deadline:
         time.sleep(0.05)
         props = run_unit_properties(unit)
+    if props is None:
+        print(f"Started {name} ({unit})")
+        print(f"Warning: could not verify whether {name} stayed running; check `t3os run list`.")
+        print(f"Logs: t3os run logs {name}")
+        print(f"Stop: t3os run stop {name}")
+        return
     active_state = props.get("ActiveState", "")
     result = props.get("Result", "")
     exit_status = props.get("ExecMainStatus", "")
@@ -1506,7 +1514,7 @@ def browser_url(_: argparse.Namespace) -> None:
 def sanitize_cdp_field(value: object, limit: int = 160) -> str:
     if not isinstance(value, str):
         return ""
-    cleaned = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", value)
+    cleaned = re.sub(r"\x1b\[[0-9:;<=>?]*[ -/]*[@-~]", "", value)
     cleaned = "".join(ch if ch.isprintable() and ch not in "\r\n\t" else " " for ch in cleaned)
     cleaned = " ".join(cleaned.split())
     return cleaned[:limit]
@@ -1641,7 +1649,7 @@ def path_size_and_latest_mtime(path: Path) -> Tuple[int, float]:
 def any_process_running(names: Tuple[str, ...]) -> bool:
     """True when any other running process matches names by command, runner, or `python -m`."""
     try:
-        proc = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=5)
+        proc = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, errors="replace", timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return True
     if proc.returncode != 0:
@@ -1651,10 +1659,16 @@ def any_process_running(names: Tuple[str, ...]) -> bool:
     script_names = wanted | {f"{n}-cli.js" for n in wanted} | {f"{n}.js" for n in wanted} | {f"{n}.cjs" for n in wanted}
     runners = {"node", "nodejs", "bun", "corepack"}
     for line in proc.stdout.splitlines():
-        parts = line.strip().split()
-        if len(parts) < 2 or parts[0] == self_pid:
+        raw = line.strip()
+        if not raw:
             continue
-        argv = parts[1:]
+        pid_str, _, rest = raw.partition(" ")
+        if not rest.strip() or pid_str == self_pid:
+            continue
+        try:
+            argv = shlex.split(rest)
+        except ValueError:
+            argv = rest.split()
         while argv and Path(argv[0]).name == "env":
             argv = argv[1:]
             while argv:
@@ -1664,6 +1678,23 @@ def any_process_running(names: Tuple[str, ...]) -> bool:
                     break
                 if tok in ("-u", "--unset", "-C", "--chdir"):
                     argv = argv[2:]
+                    continue
+                if tok in ("-S", "--split-string"):
+                    if len(argv) < 2:
+                        argv = []
+                        break
+                    try:
+                        expanded = shlex.split(argv[1])
+                    except ValueError:
+                        expanded = argv[1].split()
+                    argv = expanded + argv[2:]
+                    continue
+                if tok.startswith("-S") and len(tok) > 2:
+                    try:
+                        expanded = shlex.split(tok[2:])
+                    except ValueError:
+                        expanded = tok[2:].split()
+                    argv = expanded + argv[1:]
                     continue
                 if tok.startswith("-") or "=" in tok:
                     argv = argv[1:]
@@ -1675,19 +1706,14 @@ def any_process_running(names: Tuple[str, ...]) -> bool:
         if first in wanted:
             return True
         if first in runners:
-            idx = 1
-            while idx < len(argv):
-                tok = argv[idx]
-                if tok in ("-r", "--require", "--import", "--loader"):
-                    idx += 2
-                    continue
+            for tok in argv[1:]:
+                if tok in ("-e", "--eval", "-p", "--print", "--"):
+                    break
                 if tok.startswith("-"):
-                    idx += 1
                     continue
                 if Path(tok).name in script_names:
                     return True
-                break
-        elif first == "python" or re.fullmatch(r"python3(?:\.\d+)?", first):
+        elif first == "python" or re.fullmatch(r"python3(?:\.\d+)?t?", first):
             idx = 1
             while idx < len(argv):
                 tok = argv[idx]
@@ -2112,7 +2138,7 @@ def clean(args: argparse.Namespace) -> None:
             skipped += 1
             continue
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=120)
         except subprocess.TimeoutExpired:
             failed.append(f"{' '.join(cmd)}: timed out after 120s")
             continue

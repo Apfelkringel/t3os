@@ -1169,6 +1169,38 @@ class UpdateTests(CommandTests):
             code, out = self.run_command("run", "start", "--name", "oneshot", "--replace", "--", "sleep", "10")
             self.assertEqual(code, 0, out)
 
+            # Activating state after launch polls until transition (e.g. activating -> failed).
+            os.environ.pop("LIVE_STATE", None)
+            with mock.patch.object(
+                t3os, "run_unit_properties",
+                side_effect=[
+                    {"ActiveState": "activating", "Result": "success", "ExecMainStatus": "0"},
+                    {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": "7"},
+                ],
+            ):
+                code, out = self.run_command("run", "start", "--name", "pollfail", "--", "false")
+            self.assertEqual(code, 1, out)
+            self.assertIn("failed immediately (exit-code, exit 7)", out)
+
+            # Post-start systemctl show failure warns instead of silently claiming verified start.
+            with mock.patch.object(t3os, "run_unit_properties", return_value=None):
+                code, out = self.run_command("run", "start", "--name", "warnjob", "--", "sleep", "5")
+            self.assertEqual(code, 0, out)
+            self.assertIn("Warning: could not verify", out)
+
+            # Duplicate check fails closed on systemctl is-active timeout or OSError.
+            real_run = subprocess.run
+
+            def fail_is_active(cmd, *a, **kw):
+                if len(cmd) >= 3 and cmd[2] == "is-active":
+                    raise subprocess.TimeoutExpired(cmd, 10)
+                return real_run(cmd, *a, **kw)
+
+            with mock.patch.object(t3os.subprocess, "run", side_effect=fail_is_active):
+                code, out = self.run_command("run", "start", "--name", "failclosed", "--", "sleep", "5")
+            self.assertEqual(code, 1, out)
+            self.assertIn("Timed out checking", out)
+
     def test_clean_dry_run_and_apply_preserve_active_and_chat_data(self):
         short_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="t3c-")
         self.addCleanup(short_tmp.cleanup)
@@ -1338,14 +1370,35 @@ class UpdateTests(CommandTests):
                 (("npm", "npx", "vp"), "999999 /home/octocat/.local/share/vite-plus/current/bin/vp install\n", True),
                 (("pnpm", "pnpx", "pn", "pnx", "vp"), "999999 corepack pnpm install\n", True),
                 (("pnpm", "pnpx", "pn", "pnx", "vp"), "999999 node -r /tmp/p.cjs /opt/pnpm.cjs add x\n", True),
+                (("pnpm", "pnpx", "pn", "pnx", "vp"), "999999 node --conditions foo /opt/pnpm.cjs add x\n", True),
+                (("pnpm", "pnpx", "pn", "pnx", "vp"), "999999 node --title MyApp /opt/pnpm.cjs add x\n", True),
+                (("npm", "npx", "vp"), "999999 node -e 'console.log(\"npm\")'\n", False),
                 (("uv", "uvx"), "999999 /home/octocat/.local/bin/uv sync\n", True),
+                (("uv", "uvx"), "999999 /usr/bin/env -S 'node -r x uv-cli.js'\n", True),
                 (("uv", "uvx"), "999999 /usr/bin/env -u DEBUG python3.14 -m uv pip install foo\n", True),
+                (("uv", "uvx"), "999999 python3.14t -m uv sync\n", True),
                 (("uv", "uvx"), "999999 python3 -muv.cli sync\n", True),
                 (("uv", "uvx"), "999999 python3 -c 'import uv'\n", False),
                 (("npm", "npx", "vp"), f"{os.getpid()} npm install\n999999 python3 app.py\n", False),
             ):
                 with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
                     self.assertEqual(t3os.any_process_running(names), expected, (names, ps_out))
+
+            # Non-UTF-8 output from a cache pruner must not raise UnicodeDecodeError and abort clean --apply.
+            bad_utf8_bin = self.tmp / "badutf8bin"
+            bad_utf8_bin.mkdir()
+            (bad_utf8_bin / "uv").write_text("#!/bin/sh\nprintf '\\377bad\\n' >&2\nexit 1\n")
+            (bad_utf8_bin / "uv").chmod(0o755)
+            empty_tmp = self.tmp / "empty-tmp-utf8"
+            empty_tmp.mkdir()
+            with mock.patch.dict(os.environ, {"PATH": f"{bad_utf8_bin}:{os.environ['PATH']}"}), \
+                    mock.patch.object(t3os, "CLEAN_TMP", empty_tmp), \
+                    mock.patch.object(t3os, "any_process_running", return_value=False), \
+                    mock.patch.object(t3os.shutil, "which", side_effect=lambda n: str(bad_utf8_bin / "uv") if n == "uv" else None):
+                code, out = self.run_command("clean", "--caches", "--apply")
+            self.assertEqual(code, 1, out)
+            self.assertIn("uv cache prune:", out)
+            self.assertIn("\ufffd", out)
 
     def test_clean_caches_guards_uv_pnpm_npm_and_handles_timeouts(self):
         tmp_dir = self.tmp / "empty-tmp-caches"
@@ -1806,13 +1859,15 @@ class UpdateTests(CommandTests):
                     self.assertIn("another process", out)
 
             with mock.patch.object(t3os, "browser_service_owns_cdp", return_value=(True, "")):
-                # tabs lists page targets only and strips ANSI escapes / newlines / tabs from titles.
+                # tabs lists page targets only and strips ANSI escapes (including :> params), newlines, and tabs.
+                state["tabs"][0]["title"] = "Line1\n\x1b[>0c\x1b[31mRed\x1b[0m\tTitle"
                 code, out = self.run_command("browser", "tabs")
                 self.assertEqual(code, 0, out)
                 lines = out.strip().splitlines()
                 self.assertEqual(len(lines), 2, lines)
                 self.assertIn("TAB-1\tLine1 Red Title\thttps://example.com/a", lines[0])
                 self.assertNotIn("\x1b", out)
+                self.assertNotIn("[>0c", out)
                 self.assertNotIn("Omnibox", out)
 
                 # If opening the replacement about:blank tab fails, existing tabs are untouched.
@@ -1836,6 +1891,38 @@ class UpdateTests(CommandTests):
                 self.assertEqual(code, 0, out)
                 self.assertIn("already clean", out)
                 self.assertEqual(state["closed_paths"], [])
+
+                # Concurrent tab disappearance (500 on close, gone on re-check) succeeds cleanly;
+                # a tab that genuinely remains open fails closed.
+                state["tabs"] = [
+                    {"id": "GONE-RACE", "type": "page", "title": "Race", "url": "https://example.com/race"},
+                ]
+                orig_cdp = t3os.cdp_request
+
+                def race_close(path, method="GET", timeout=2.0):
+                    if path == "/json/close/GONE-RACE":
+                        state["tabs"] = [t for t in state["tabs"] if t["id"] != "GONE-RACE"]
+                        raise OSError("already closed")
+                    return orig_cdp(path, method=method, timeout=timeout)
+
+                with mock.patch.object(t3os, "cdp_request", side_effect=race_close):
+                    code, out = self.run_command("browser", "reset")
+                self.assertEqual(code, 0, out)
+                self.assertIn("kept 1 clean tab", out)
+
+                state["tabs"] = [
+                    {"id": "STUCK-1", "type": "page", "title": "Stuck", "url": "https://example.com/stuck"},
+                ]
+
+                def stuck_close(path, method="GET", timeout=2.0):
+                    if path == "/json/close/STUCK-1":
+                        raise OSError("refused")
+                    return orig_cdp(path, method=method, timeout=timeout)
+
+                with mock.patch.object(t3os, "cdp_request", side_effect=stuck_close):
+                    code, out = self.run_command("browser", "reset")
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 tab(s) could not be closed", out)
 
                 # Large >64 KiB /json/list still parses cleanly up to CDP_MAX_BYTES, and fails closed above it.
                 state["large"] = True
