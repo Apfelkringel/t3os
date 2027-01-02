@@ -279,17 +279,13 @@ class DesktopTests(unittest.TestCase):
                     ["sh", "-c", script, "google-chrome", *args], env=env, text=True,
                 ).splitlines()
 
-            # Without render node: no Vulkan flags.
             self.assertNotIn("--use-angle=vulkan", run("http://a/"))
-            # With render node + software CPU Vulkan only: no Vulkan flags.
             (dri / "renderD128").touch()
             self.assertNotIn("--use-angle=vulkan", run("http://a/", vk="deviceType = PHYSICAL_DEVICE_TYPE_CPU"))
-            # Headed + hardware GPU: enables ANGLE/Vulkan.
             hw = run("http://a/")
             self.assertIn("--use-gl=angle", hw)
             self.assertIn("--use-angle=vulkan", hw)
             self.assertIn("--enable-features=Vulkan", hw)
-            # Headless, no DISPLAY, or caller GPU/info flags: never adds Vulkan flags.
             for blocked in (
                 ("--headless=new", "http://a/"),
                 ("--headless", "http://a/"),
@@ -303,7 +299,6 @@ class DesktopTests(unittest.TestCase):
             ):
                 self.assertNotIn("--use-angle=vulkan", run(*blocked), blocked)
             self.assertNotIn("--use-angle=vulkan", run("http://a/", display=None))
-            # Positional arguments after -- do not disable Vulkan.
             self.assertIn("--use-angle=vulkan", run("--", "--headless"))
 
     def test_only_provisioning_enables_screen_services(self):

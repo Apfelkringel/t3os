@@ -43,7 +43,6 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 GITHUB = "https://github.com/pingdotgg/t3os/releases"
@@ -1797,61 +1796,22 @@ def path_is_held(target: Path, held: List[str]) -> bool:
     return any(p == prefix or p.startswith(slash) for p in held)
 
 
-def path_size_and_latest_mtime(path: Path) -> Tuple[int, float]:
+def scan_dir_stats(path: Path, *, uid: Optional[int] = None, stale_before: Optional[float] = None,
+                   held_set: Optional[set] = None) -> Tuple[int, float, int, int]:
     try:
         st = path.lstat()
-    except OSError:
-        return 0, 0.0
-    total = st.st_size
-    latest = st.st_mtime
-    if stat.S_ISDIR(st.st_mode):
-        stack = [str(path)]
-        while stack:
-            cur = stack.pop()
-            with contextlib.suppress(OSError), os.scandir(cur) as entries:
-                for entry in entries:
-                    try:
-                        fst = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    total += fst.st_size
-                    if fst.st_mtime > latest:
-                        latest = fst.st_mtime
-                    if stat.S_ISDIR(fst.st_mode):
-                        stack.append(entry.path)
-    return total, latest
-
-
-def scan_node_cache_dir(child: Path, uid: int, now: float, min_age_s: float,
-                        held_set: set) -> Tuple[int, float, int, int]:
-    """Single-pass scan of a node-compile-cache version folder."""
-    try:
-        st = child.lstat()
     except OSError:
         return 0, 0.0, 0, 0
     total = st.st_size
     latest = st.st_mtime
     stale_bytes = 0
     stale_files = 0
-    sub_stack: List[str] = []
-    with contextlib.suppress(OSError), os.scandir(child) as entries:
-        for entry in entries:
-            try:
-                fst = entry.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            total += fst.st_size
-            if fst.st_mtime > latest:
-                latest = fst.st_mtime
-            if stat.S_ISDIR(fst.st_mode):
-                sub_stack.append(entry.path)
-            elif (stat.S_ISREG(fst.st_mode) and fst.st_uid == uid
-                  and now - fst.st_mtime >= min_age_s
-                  and entry.path not in held_set):
-                stale_bytes += fst.st_size
-                stale_files += 1
-    while sub_stack:
-        cur = sub_stack.pop()
+    if not stat.S_ISDIR(st.st_mode):
+        return total, latest, 0, 0
+    count_stale = uid is not None and stale_before is not None and held_set is not None
+    stack: List[Tuple[str, bool]] = [(str(path), True)]
+    while stack:
+        cur, is_top = stack.pop()
         with contextlib.suppress(OSError), os.scandir(cur) as entries:
             for entry in entries:
                 try:
@@ -1862,8 +1822,18 @@ def scan_node_cache_dir(child: Path, uid: int, now: float, min_age_s: float,
                 if fst.st_mtime > latest:
                     latest = fst.st_mtime
                 if stat.S_ISDIR(fst.st_mode):
-                    sub_stack.append(entry.path)
+                    stack.append((entry.path, False))
+                elif (is_top and count_stale and stat.S_ISREG(fst.st_mode)
+                      and fst.st_uid == uid and fst.st_mtime <= stale_before
+                      and entry.path not in held_set):
+                    stale_bytes += fst.st_size
+                    stale_files += 1
     return total, latest, stale_bytes, stale_files
+
+
+def path_size_and_latest_mtime(path: Path) -> Tuple[int, float]:
+    total, latest, _, _ = scan_dir_stats(path)
+    return total, latest
 
 
 def any_process_running(names: Tuple[str, ...]) -> bool:
@@ -1967,7 +1937,11 @@ def git_is_running() -> bool:
     return any_process_running(("git",))
 
 
-def live_unix_sockets() -> Optional[set]:
+class LiveSockets(frozenset):
+    pass
+
+
+def live_unix_sockets() -> Optional[LiveSockets]:
     """Paths of currently bound Unix domain sockets from Linux /proc/net/unix, or None if unavailable."""
     proc_unix = Path("/proc/net/unix")
     if not proc_unix.is_file():
@@ -1986,27 +1960,26 @@ def live_unix_sockets() -> Optional[set]:
                 paths.add(os.path.normpath(raw))
                 with contextlib.suppress(OSError):
                     paths.add(os.path.realpath(raw))
-    return paths
+    return LiveSockets(paths)
 
 
-def expand_live_sockets(live_sockets: Optional[set]) -> Optional[set]:
-    if live_sockets is None:
-        return None
+def expand_live_sockets(live_sockets: Optional[set]) -> Optional[LiveSockets]:
+    if live_sockets is None or isinstance(live_sockets, LiveSockets):
+        return live_sockets
     expanded = set(live_sockets)
     for sock_path in live_sockets:
         if sock_path.startswith("/"):
             expanded.add(os.path.normpath(sock_path))
             with contextlib.suppress(OSError):
                 expanded.add(os.path.realpath(sock_path))
-    return expanded
+    return LiveSockets(expanded)
 
 
-def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None, *, _expanded: bool = False) -> bool:
+def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> bool:
     """True when folder contains any live (or unverifiable) Unix domain socket."""
     if live_sockets is None:
         live_sockets = live_unix_sockets()
-        _expanded = False
-    expanded_live = live_sockets if _expanded else expand_live_sockets(live_sockets)
+    expanded_live = expand_live_sockets(live_sockets)
     folder_candidates = {str(folder), os.path.normpath(str(folder))}
     with contextlib.suppress(OSError):
         folder_candidates.add(os.path.realpath(str(folder)))
@@ -2111,7 +2084,7 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                     continue
                 entry_min_age = tmp_min_age(entry.name, min_tmp_age_s, min_dead_browser_age_s)
                 if stat.S_ISDIR(st.st_mode) and is_dir_prefix:
-                    if dir_has_live_socket(target, live_sockets, _expanded=True):
+                    if dir_has_live_socket(target, live_sockets):
                         continue
                     size, latest = path_size_and_latest_mtime(target)
                     if now - latest < entry_min_age or entry.path in held_ancestors:
@@ -2137,8 +2110,8 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
                         continue
                     child = Path(entry.path)
-                    size, latest, stale_bytes, stale_files = scan_node_cache_dir(
-                        child, uid, now, min_node_cache_age_s, held_set
+                    size, latest, stale_bytes, stale_files = scan_dir_stats(
+                        child, uid=uid, stale_before=now - min_node_cache_age_s, held_set=held_set
                     )
                     if now - latest >= min_node_cache_age_s and entry.path not in held_ancestors:
                         items.append(("node-cache", child, size))
@@ -2381,108 +2354,122 @@ def clean(args: argparse.Namespace) -> None:
 
 
 def parse(argv: List[str]):
-    # Fast-path hot subcommands so SessionStart hooks and CLI probes skip building 28 argparse parsers.
-    fast = {
-        ("update", "--notice"): SimpleNamespace(verb="update", action="show", text=None, notice=True, run=update),
-        ("info",): SimpleNamespace(verb="info", run=info),
-        ("ports",): SimpleNamespace(verb="ports", port=None, free=False, count=None, run=ports_command),
-        ("ports", "--free"): SimpleNamespace(verb="ports", port=None, free=True, count=None, run=ports_command),
-        ("clean",): SimpleNamespace(verb="clean", apply=False, caches=False, run=clean),
-        ("clean", "--apply"): SimpleNamespace(verb="clean", apply=True, caches=False, run=clean),
-        ("run", "list"): SimpleNamespace(verb="run", action="list", run=run_command),
-        ("browser", "status"): SimpleNamespace(verb="browser", action="status", run=browser_command),
-        ("browser", "tabs"): SimpleNamespace(verb="browser", action="tabs", run=browser_command),
-        ("browser", "url"): SimpleNamespace(verb="browser", action="url", run=browser_command),
-    }
-    hit = fast.get(tuple(argv))
-    if hit is not None:
-        return hit
     import argparse
     about = (__doc__ or "").split("\n\n")
     parser = argparse.ArgumentParser(prog="t3os", description="\n\n".join((about[0], *about[2:4])),
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     verbs = parser.add_subparsers(dest="verb", metavar="<command>")
-    verbs.add_parser("info", help="version, updates and hardware of this PC").set_defaults(run=info)
-    sub = verbs.add_parser("guide", help="known problems and what to do")
-    sub.add_argument("topic", nargs="?")
-    sub.set_defaults(run=guide)
 
-    sub = verbs.add_parser("run", help="start, inspect and stop supervised background jobs",
-                           description="Run long-lived dev servers and background jobs in their own systemd user service "
-                                       "with PATH preserved, ${VAR} untouched, bounded journal logs, and full cgroup cleanup on stop.")
-    run_actions = sub.add_subparsers(dest="action", metavar="<action>", required=True)
-    one = run_actions.add_parser("start", help="start a supervised background job")
-    one.add_argument("--name", help="short job name (letters, digits, ., _, -)")
-    one.add_argument("--cwd", help="working directory (default: current directory)")
-    one.add_argument("--replace", action="store_true", help="stop an active job with the same name first")
-    one.add_argument("command", nargs=argparse.REMAINDER, help="command to run (prefix with --)")
-    run_actions.add_parser("list", help="list active or failed background jobs")
-    one = run_actions.add_parser("logs", help="show recent log lines for a job")
-    one.add_argument("name")
-    one.add_argument("-n", "--lines", type=int, default=80, help="number of lines to print (default: 80)")
-    one = run_actions.add_parser("stop", help="stop one job or all jobs and their child processes")
-    one.add_argument("name", nargs="?")
-    one.add_argument("--all", action="store_true", help="stop all t3os run jobs")
-    sub.set_defaults(run=run_command)
+    def add_info() -> None:
+        verbs.add_parser("info", help="version, updates and hardware of this PC").set_defaults(run=info)
 
-    sub = verbs.add_parser("ports", help="inspect listening TCP ports or allocate free loopback ports",
-                           description="List listening local TCP ports with owning PID, command and systemd unit, "
-                                       "inspect a single port, or print free dual-stack loopback ports.")
-    sub.add_argument("port", nargs="?", type=int, help="inspect a single TCP port (1-65535)")
-    sub.add_argument("--free", action="store_true", help="print free dual-stack loopback port(s)")
-    sub.add_argument("-n", "--count", type=int, default=None, help="number of free ports to print with --free (1-50)")
-    sub.set_defaults(run=ports_command)
+    def add_guide() -> None:
+        sub = verbs.add_parser("guide", help="known problems and what to do")
+        sub.add_argument("topic", nargs="?")
+        sub.set_defaults(run=guide)
 
-    sub = verbs.add_parser("browser", help="start, inspect and stop the persistent CDP agent browser",
-                           description="Manage the persistent signed-in Chrome browser on :99 with loopback-only "
-                                       "CDP on http://127.0.0.1:9222 (profile in ~/.local/share/t3os/browser).")
-    browser_actions = sub.add_subparsers(dest="action", metavar="<action>", required=True)
-    browser_actions.add_parser("start", help="enable and start the persistent agent browser")
-    browser_actions.add_parser("stop", help="stop the persistent agent browser (keeps signed-in profile)")
-    browser_actions.add_parser("status", help="show whether CDP is answering and open tab count")
-    browser_actions.add_parser("url", help="print http://127.0.0.1:9222 when running (exit 1 if stopped)")
-    browser_actions.add_parser("tabs", help="list open page tabs (id, title, url)")
-    browser_actions.add_parser("reset", help="close extra page tabs and keep one clean about:blank tab (keeps logins)")
-    sub.set_defaults(run=browser_command)
+    def add_run() -> None:
+        sub = verbs.add_parser("run", help="start, inspect and stop supervised background jobs",
+                               description="Run long-lived dev servers and background jobs in their own systemd user service "
+                                           "with PATH preserved, ${VAR} untouched, bounded journal logs, and full cgroup cleanup on stop.")
+        run_actions = sub.add_subparsers(dest="action", metavar="<action>", required=True)
+        one = run_actions.add_parser("start", help="start a supervised background job")
+        one.add_argument("--name", help="short job name (letters, digits, ., _, -)")
+        one.add_argument("--cwd", help="working directory (default: current directory)")
+        one.add_argument("--replace", action="store_true", help="stop an active job with the same name first")
+        one.add_argument("command", nargs=argparse.REMAINDER, help="command to run (prefix with --)")
+        run_actions.add_parser("list", help="list active or failed background jobs")
+        one = run_actions.add_parser("logs", help="show recent log lines for a job")
+        one.add_argument("name")
+        one.add_argument("-n", "--lines", type=int, default=80, help="number of lines to print (default: 80)")
+        one = run_actions.add_parser("stop", help="stop one job or all jobs and their child processes")
+        one.add_argument("name", nargs="?")
+        one.add_argument("--all", action="store_true", help="stop all t3os run jobs")
+        sub.set_defaults(run=run_command)
 
-    sub = verbs.add_parser("clean", help="find and remove abandoned /tmp scratch and stale git locks",
-                           description="Dry run by default. Scans only abandoned user-owned /tmp scratch folders "
-                                       "(pytest, playwright, chromium, dead Chrome sockets, old node compile cache, t3os-doctor) "
-                                       "not held by running processes, plus stale git tmp_pack and index.lock files. "
-                                       "Never touches chat or session history.")
-    sub.add_argument("--apply", action="store_true", help="actually delete the listed items")
-    sub.add_argument("--caches", action="store_true", help="also prune uv, pnpm and npm package caches")
-    sub.set_defaults(run=clean)
+    def add_ports() -> None:
+        sub = verbs.add_parser("ports", help="inspect listening TCP ports or allocate free loopback ports",
+                               description="List listening local TCP ports with owning PID, command and systemd unit, "
+                                           "inspect a single port, or print free dual-stack loopback ports.")
+        sub.add_argument("port", nargs="?", type=int, help="inspect a single TCP port (1-65535)")
+        sub.add_argument("--free", action="store_true", help="print free dual-stack loopback port(s)")
+        sub.add_argument("-n", "--count", type=int, default=None, help="number of free ports to print with --free (1-50)")
+        sub.set_defaults(run=ports_command)
 
-    sub = verbs.add_parser("feedback", help="draft a report about t3os, send it after a yes",
-                           description="Draft a report about t3os itself, not about your user's code, and not about a "
-                                       "problem that `t3os guide catches` lists, unless its fix did not work. Use your own "
-                                       "words. Give the facts that somebody needs to find the bug: the command, the exact error, and "
-                                       "what you tried. Short is fine. Leave out names, code and what your user wrote. A draft is "
-                                       "not sent.")
-    actions = sub.add_subparsers(dest="action", metavar="<kind or action>", required=True)
-    for kind in KINDS:
-        one = actions.add_parser(kind, help="draft a report of this kind")
-        one.add_argument("--area", choices=AREAS, required=True)
-        one.add_argument("--expected", required=True, help=f"what you expected, up to {LIMITS['expected']} characters")
-        one.add_argument("--actual", required=True, help="what happened: the command, the exact error, and the few log lines that "
-                         f"show it, up to {LIMITS['actual']} characters. Use - to read it from stdin, for text with quotes or lines")
-        one.add_argument("--workaround", default="", help=f"what you tried, and what helped, up to {LIMITS['workaround']} characters")
-    actions.add_parser("list", help="all drafts and sent reports")
-    one = actions.add_parser("send", help="send a draft. Only after your user said yes to its text")
-    one.add_argument("id")
-    one.add_argument("--shown", action="store_true", help="your user saw the whole report, not a summary, and said yes")
-    actions.add_parser("drop", help="delete a draft").add_argument("id")
-    sub.set_defaults(run=feedback)
+    def add_browser() -> None:
+        sub = verbs.add_parser("browser", help="start, inspect and stop the persistent CDP agent browser",
+                               description="Manage the persistent signed-in Chrome browser on :99 with loopback-only "
+                                           "CDP on http://127.0.0.1:9222 (profile in ~/.local/share/t3os/browser).")
+        browser_actions = sub.add_subparsers(dest="action", metavar="<action>", required=True)
+        browser_actions.add_parser("start", help="enable and start the persistent agent browser")
+        browser_actions.add_parser("stop", help="stop the persistent agent browser (keeps signed-in profile)")
+        browser_actions.add_parser("status", help="show whether CDP is answering and open tab count")
+        browser_actions.add_parser("url", help="print http://127.0.0.1:9222 when running (exit 1 if stopped)")
+        browser_actions.add_parser("tabs", help="list open page tabs (id, title, url)")
+        browser_actions.add_parser("reset", help="close extra page tabs and keep one clean about:blank tab (keeps logins)")
+        sub.set_defaults(run=browser_command)
 
-    sub = verbs.add_parser("update", help="what a newer release changes, and the record of an update")
-    sub.add_argument("action", nargs="?", default="show", choices=("show", "told", "start", "adopt", "done", "stopped", "declined"),
-                     help="record a step. `adopt`: start a switch to the fork. `told`: your user knows about the release. `done` reads JSON on stdin. Without one: show the changes and the instructions")
-    sub.add_argument("text", nargs="?",
-                     help="the full NEW commit for `start` or `adopt`, the reason for `stopped`, the version for `declined`")
-    sub.add_argument("--notice", action="store_true", help=argparse.SUPPRESS)
-    sub.set_defaults(run=update)
-    verbs.add_parser("doctor", help="check this PC. Changes nothing")
+    def add_clean() -> None:
+        sub = verbs.add_parser("clean", help="find and remove abandoned /tmp scratch and stale git locks",
+                               description="Dry run by default. Scans only abandoned user-owned /tmp scratch folders "
+                                           "(pytest, playwright, chromium, dead Chrome sockets, old node compile cache, t3os-doctor) "
+                                           "not held by running processes, plus stale git tmp_pack and index.lock files. "
+                                           "Never touches chat or session history.")
+        sub.add_argument("--apply", action="store_true", help="actually delete the listed items")
+        sub.add_argument("--caches", action="store_true", help="also prune uv, pnpm and npm package caches")
+        sub.set_defaults(run=clean)
+
+    def add_feedback() -> None:
+        sub = verbs.add_parser("feedback", help="draft a report about t3os, send it after a yes",
+                               description="Draft a report about t3os itself, not about your user's code, and not about a "
+                                           "problem that `t3os guide catches` lists, unless its fix did not work. Use your own "
+                                           "words. Give the facts that somebody needs to find the bug: the command, the exact error, and "
+                                           "what you tried. Short is fine. Leave out names, code and what your user wrote. A draft is "
+                                           "not sent.")
+        actions = sub.add_subparsers(dest="action", metavar="<kind or action>", required=True)
+        for kind in KINDS:
+            one = actions.add_parser(kind, help="draft a report of this kind")
+            one.add_argument("--area", choices=AREAS, required=True)
+            one.add_argument("--expected", required=True, help=f"what you expected, up to {LIMITS['expected']} characters")
+            one.add_argument("--actual", required=True, help="what happened: the command, the exact error, and the few log lines that "
+                             f"show it, up to {LIMITS['actual']} characters. Use - to read it from stdin, for text with quotes or lines")
+            one.add_argument("--workaround", default="", help=f"what you tried, and what helped, up to {LIMITS['workaround']} characters")
+        actions.add_parser("list", help="all drafts and sent reports")
+        one = actions.add_parser("send", help="send a draft. Only after your user said yes to its text")
+        one.add_argument("id")
+        one.add_argument("--shown", action="store_true", help="your user saw the whole report, not a summary, and said yes")
+        actions.add_parser("drop", help="delete a draft").add_argument("id")
+        sub.set_defaults(run=feedback)
+
+    def add_update() -> None:
+        sub = verbs.add_parser("update", help="what a newer release changes, and the record of an update")
+        sub.add_argument("action", nargs="?", default="show", choices=("show", "told", "start", "adopt", "done", "stopped", "declined"),
+                         help="record a step. `adopt`: start a switch to the fork. `told`: your user knows about the release. `done` reads JSON on stdin. Without one: show the changes and the instructions")
+        sub.add_argument("text", nargs="?",
+                         help="the full NEW commit for `start` or `adopt`, the reason for `stopped`, the version for `declined`")
+        sub.add_argument("--notice", action="store_true", help=argparse.SUPPRESS)
+        sub.set_defaults(run=update)
+
+    def add_doctor() -> None:
+        verbs.add_parser("doctor", help="check this PC. Changes nothing")
+
+    builders = {
+        "info": add_info,
+        "guide": add_guide,
+        "run": add_run,
+        "ports": add_ports,
+        "browser": add_browser,
+        "clean": add_clean,
+        "feedback": add_feedback,
+        "update": add_update,
+        "doctor": add_doctor,
+    }
+    first = argv[0] if argv else ""
+    if first in builders:
+        builders[first]()
+    else:
+        for build in builders.values():
+            build()
     args = parser.parse_args(argv)
     if getattr(args, "notice", False) and (args.action != "show" or args.text is not None):
         parser.error("--notice cannot be combined with an update action")

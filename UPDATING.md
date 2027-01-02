@@ -169,14 +169,14 @@ even if older release notes say to look in `managed_config.toml`.
   `sudo systemctl daemon-reload`. After updating `etc/systemd/user/t3os-browser.service`,
   run `systemctl --user daemon-reload` and restart `t3os-browser.service` when idle so Chrome
   switches to ANGLE/Vulkan on hardware GPUs (stopping Xvnc GLX log spam).
-- **Non-interactive apt/needrestart, Vulkan Chrome wrapper, agent shell pagers, scope stop timeout, and Tailscale operator check.**
+- **Non-interactive apt/needrestart, Vulkan Chrome wrapper, agent shell pagers, scope stop timeout, faster CLI/doctor, and Tailscale operator check.**
   Install `etc/needrestart/conf.d/90-t3os.conf`, `etc/apt/apt.conf.d/55t3os-lock`,
   `usr/local/bin/google-chrome`, `usr/local/lib/t3os/agent-shell.sh`,
-  `etc/systemd/user/t3code-.scope.d/10-t3os.conf`, `usr/local/bin/t3os-doctor`, and
-  `etc/t3os/AGENTS.md`. Run `systemctl --user daemon-reload` and `sudo t3os-desktop-setup`.
-  Check `t3os doctor` (`boot.tailscale`); if it warns that the Tailscale operator does not
-  match the current user, run `sudo tailscale set --operator=$USER` so `t3os-spaced` and
-  `t3 pair --tailscale` can manage forwards without root.
+  `etc/systemd/user/t3code-.scope.d/10-t3os.conf`, `usr/local/bin/t3os`,
+  `usr/local/bin/t3os-doctor`, and `etc/t3os/AGENTS.md`. Run `systemctl --user daemon-reload`
+  and `sudo t3os-desktop-setup`. Check `t3os doctor` (`boot.tailscale`); if it warns that the
+  Tailscale operator does not match the current user, run `sudo tailscale set --operator=$USER`
+  so `t3os-spaced` and `t3 pair --tailscale` can manage forwards without root.
 
 **Never do these:**
 

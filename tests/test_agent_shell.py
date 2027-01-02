@@ -282,16 +282,13 @@ class AgentShellTests(unittest.TestCase):
                     stdin=subprocess.DEVNULL, text=True,
                 ).strip()
 
-            # Outside an agent session (e.g. human SSH): untouched.
             self.assertEqual(run(), "unset|unset|unset")
-            # Inside agent sessions: non-interactive defaults applied.
             for env in (
                 {"CLAUDE_CODE_SESSION_ID": "sess-1"},
                 {"CODEX_THREAD_ID": "sess-2"},
                 {"ANTIGRAVITY_CONVERSATION_ID": "sess-3"},
             ):
                 self.assertEqual(run(**env), "0|cat|cat", env)
-            # Explicit caller values (including empty string) are preserved.
             self.assertEqual(
                 run(CODEX_THREAD_ID="sess-2", GIT_TERMINAL_PROMPT="1", PAGER="less", GIT_PAGER=""),
                 "1|less|",

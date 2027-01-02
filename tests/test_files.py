@@ -502,7 +502,6 @@ class FileTests(unittest.TestCase):
         tools = ["apt-get"] + (["apt"] if shutil.which("apt") else [])
         for tool in tools:
             with self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmp:
-                # A private package database with one installed package. Nothing to download or install.
                 for folder in ("var/lib/dpkg/updates", "var/lib/apt/lists/partial", "var/cache/apt/archives/partial"):
                     Path(tmp, folder).mkdir(parents=True)
                 dpkg = Path(tmp, "var/lib/dpkg")

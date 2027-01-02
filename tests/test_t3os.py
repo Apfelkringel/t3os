@@ -2054,8 +2054,7 @@ class UpdateTests(CommandTests):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.bind(("127.0.0.1", p))
 
-    def test_clean_fast_helpers_and_parse_fast_paths_preserve_exact_semantics(self):
-        # build_held_ancestors matches path_is_held on nested and double-slash paths.
+    def test_clean_fast_helpers_and_lazy_parse_preserve_exact_semantics(self):
         held = ["/tmp/a/b/c", "/tmp/x//y/z", "/tmp/only"]
         ancestors = t3os.build_held_ancestors(held)
         for target in ("/tmp/a", "/tmp/a/b", "/tmp/a/b/c", "/tmp/x", "/tmp/only", "/tmp/other", "/tmp/ab"):
@@ -2065,7 +2064,6 @@ class UpdateTests(CommandTests):
                 target,
             )
 
-        # scan_node_cache_dir matches two-pass size, latest mtime, and top-level stale file totals.
         root = self.tmp / "node-cache-single"
         sub = root / "nested"
         sub.mkdir(parents=True)
@@ -2081,14 +2079,13 @@ class UpdateTests(CommandTests):
         f_nested = sub / "fresh.cache"
         f_nested.write_bytes(b"c" * 80)
         os.utime(f_nested, (fresh_t, fresh_t))
-        total, latest, stale_bytes, stale_files = t3os.scan_node_cache_dir(
-            root, os.getuid(), now, 3 * 86400, {str(f_held)}
+        total, latest, stale_bytes, stale_files = t3os.scan_dir_stats(
+            root, uid=os.getuid(), stale_before=now - 3 * 86400, held_set={str(f_held)}
         )
         ref_total, ref_latest = t3os.path_size_and_latest_mtime(root)
         self.assertEqual((total, latest), (ref_total, ref_latest))
         self.assertEqual((stale_bytes, stale_files), (120, 1))
 
-        # Fast-path parse returns the exact same verb/flags/handler as argparse.
         for argv, attrs in (
             (["update", "--notice"], {"verb": "update", "action": "show", "text": None, "notice": True, "run": t3os.update}),
             (["ports"], {"verb": "ports", "port": None, "free": False, "count": None, "run": t3os.ports_command}),

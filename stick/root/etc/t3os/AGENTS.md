@@ -3,7 +3,7 @@
 - Ubuntu 26.04. `sudo` needs no password. To check that, run `sudo -n true`. `sudo -n -v` can fail although `sudo` works.
 - If a tool is missing, install it: `sudo apt-get install -y <package>`. Do not work around a missing tool.
 - Shells start headless. For headless tests, you do not need a screen. Use `env -u DISPLAY <command>` if a display was inherited.
-- To open, test or screenshot a web page, use headless Chrome (in Playwright, prefer `channel: "chrome"` or `executablePath: "/usr/bin/google-chrome-stable"` so version-pinned browser caches do not miss; if a repo must install Playwright's bundled browser, always pass `--no-remove` so other projects' cached revisions stay intact), not the desktop tools. Use your screen for a login, or if your user wants to watch.
+- To open, test or screenshot a web page, use headless Chrome instead of the desktop tools. In Playwright, pass `channel: "chrome"` or `executablePath: "/usr/bin/google-chrome-stable"` so version-pinned browser caches do not miss. If a repo needs Playwright's bundled browser, pass `--no-remove` so other repos keep their cached revisions. Use your screen for a login, or if your user wants to watch.
 - For a persistent signed-in browser across sessions, use `t3os browser status` (or `t3os browser start` / `stop` / `url` / `tabs` / `reset`). It runs Chrome on `:99` with loopback-only CDP at `http://127.0.0.1:9222` (`~/.local/share/t3os/browser`), separate from private per-session screens.
 - For a visible app, call `screen_info` and wait for the reply. Check `echo "$DISPLAY"` in the next shell. If it differs, prefix the app command with the returned `DISPLAY=:N`. The shared viewer on `:99` is separate.
 - People can watch your screen and take control of it.

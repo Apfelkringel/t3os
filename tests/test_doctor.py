@@ -251,26 +251,20 @@ class TailscaleTests(unittest.TestCase):
                     mock.patch.object(doctor, "run", side_effect=fake_run):
                 return doctor.boot_tailscale(box)
 
-        # Matching operator stays OK.
         self.assertEqual(check_with(status_ok, (0, json.dumps({"OperatorUser": "tester"}), "")),
                          (doctor.OK, "box.your-tailnet.ts.net"))
-        # Mismatched operator warns without leaking the wrong operator name.
         level, detail = check_with(status_ok, (0, json.dumps({"OperatorUser": "wronguser"}), ""))
         self.assertEqual(level, doctor.WARN)
         self.assertIn("sudo tailscale set --operator=$USER", detail)
         self.assertNotIn("wronguser", detail)
-        # Empty or null operator warns too.
         for val in ("", None):
             level, detail = check_with(status_ok, (0, json.dumps({"OperatorUser": val}), ""))
             self.assertEqual(level, doctor.WARN)
             self.assertIn("operator is not set", detail)
-        # Running as root never false-warns on a non-root OperatorUser.
         self.assertEqual(check_with(status_ok, (0, json.dumps({"OperatorUser": "tester"}), ""), "root", 0),
                          (doctor.OK, "box.your-tailnet.ts.net"))
-        # Failed debug prefs does not break an otherwise healthy status check.
         self.assertEqual(check_with(status_ok, (1, "", "unsupported")),
                          (doctor.OK, "box.your-tailnet.ts.net"))
-        # Key expiry FAIL stays FAIL and keeps the operator note; expiry WARN combines both.
         with mock.patch.object(doctor, "datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime(2032, 1, 1, tzinfo=timezone.utc)
             level, detail = check_with(status_exp, (0, json.dumps({"OperatorUser": "wronguser"}), ""))
