@@ -139,6 +139,80 @@ def _load_code(src_path: str, cache_dir: str = "") -> _CODE_TYPE:
     return code
 
 
+def _fast_free_ports(argv: list) -> int:
+    if not argv or argv[0] != "ports":
+        return -1
+    rest = argv[1:]
+    free = False
+    count = 1
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--free":
+            free = True
+            i += 1
+        elif tok == "--count" and i + 1 < len(rest):
+            val = rest[i + 1]
+            if not (val.isascii() and val.isdigit()):
+                return -1
+            count = int(val)
+            i += 2
+        elif tok.startswith("--count="):
+            val = tok[8:]
+            if not (val.isascii() and val.isdigit()):
+                return -1
+            count = int(val)
+            i += 1
+        else:
+            return -1
+    if not free or count < 1 or count > 50:
+        return -1
+    import socket
+    check_v6 = True
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe6:
+            probe6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            probe6.bind(("::1", 0))
+    except OSError:
+        check_v6 = False
+    held = []
+    ports = []
+    try:
+        for _ in range(max(50, count * 20)):
+            if len(ports) >= count:
+                break
+            s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s4.bind(("127.0.0.1", 0))
+                port = s4.getsockname()[1]
+            except OSError:
+                s4.close()
+                continue
+            if check_v6:
+                s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+                try:
+                    s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    s6.bind(("::1", port))
+                except OSError:
+                    s6.close()
+                    s4.close()
+                    continue
+                held.append(s6)
+            held.append(s4)
+            ports.append(port)
+    finally:
+        for sock in held:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    if len(ports) < count:
+        sys.stderr.write(f"Could not find {count} free loopback port(s).\n")
+        return 1
+    sys.stdout.write("\n".join(str(p) for p in ports) + "\n")
+    return 0
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["doctor"]:
         try:
@@ -148,6 +222,9 @@ if __name__ == "__main__":
         sys.argv = [DOCTOR_PATH, *sys.argv[2:]]
         exec(code, {"__name__": "__main__", "__file__": DOCTOR_PATH})
     else:
+        rc = _fast_free_ports(sys.argv[1:])
+        if rc >= 0:
+            sys.exit(rc)
         exec(_load_code(_CLI_PATH), {"__name__": "__main__", "__file__": _CLI_PATH})
 else:
     with open(_CLI_PATH, "rb") as _fh:

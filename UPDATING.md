@@ -192,6 +192,8 @@ even if older release notes say to look in `managed_config.toml`.
 - **Bytecode-cached `t3os` launcher, early network checks in `t3os doctor`, and direct XTEST mouse move.**
   Install `usr/local/bin/t3os`, `usr/local/lib/t3os/cli.py`, `usr/local/bin/t3os-doctor`, and
   `usr/local/lib/t3os/desktop_mcp.py`. No service restart is required.
+- **Parallel-strip PNG screenshots, direct XKB Caps Lock clear/restore, and fast `t3os ports --free`.**
+  Install `usr/local/lib/t3os/desktop_mcp.py` and `usr/local/bin/t3os`. No service restart is required.
 
 **Never do these:**
 

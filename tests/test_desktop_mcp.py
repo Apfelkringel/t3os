@@ -801,14 +801,60 @@ class DesktopMcpTests(unittest.TestCase):
                 sub.assert_called_once()
                 sub.reset_mock()
 
-                t = serve(lambda c: (c.recv(8), c.sendall(query_pointer_reply(0x0000))))
+                def xkb_reply(locked_mods, present=1, maj=135, is_restore=False):
+                    def recv_exact(c, n):
+                        buf = b""
+                        while len(buf) < n:
+                            chunk = c.recv(n - len(buf))
+                            if not chunk:
+                                return b""
+                            buf += chunk
+                        return buf
+
+                    def handler(c):
+                        q = recv_exact(c, 20)
+                        assert q[0] == 98 and q[8:17] == b"XKEYBOARD"
+                        c.sendall(struct.pack("<BBHIBBB", 1, 0, 1, 0, present, maj, 0) + b"\x00" * 21)
+                        if not present:
+                            return
+                        if is_restore:
+                            u = recv_exact(c, 8)
+                            assert u[0] == maj and u[1] == 0
+                            c.sendall(struct.pack("<BBH", 1, 1, 1) + b"\x00" * 28)
+                            lock_sync = recv_exact(c, 20)
+                            assert lock_sync[0] == maj and lock_sync[1] == 5 and lock_sync[6] == 0x02 and lock_sync[7] == 0x02
+                            assert lock_sync[16] == 43
+                            c.sendall(input_focus_reply(42))
+                        else:
+                            reqs = recv_exact(c, 16)
+                            assert reqs[0] == maj and reqs[1] == 0 and reqs[8] == maj and reqs[9] == 4
+                            c.sendall(struct.pack("<BBH", 1, 1, 1) + b"\x00" * 28)
+                            c.sendall(struct.pack("<BBHIBBBB", 1, 3, 1, 0, 0, 0, 0, locked_mods) + b"\x00" * 20)
+                            if locked_mods & 0x02:
+                                lock_sync = recv_exact(c, 20)
+                                assert lock_sync[0] == maj and lock_sync[1] == 5 and lock_sync[6] == 0x02 and lock_sync[7] == 0x00
+                                assert lock_sync[16] == 43
+                                c.sendall(input_focus_reply(42))
+                    return handler
+
+                t = serve(xkb_reply(0x00))
                 self.assertEqual(server.run(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10), b"")
                 t.join(timeout=5)
                 sub.assert_not_called()
 
-                sub.return_value = subprocess.CompletedProcess([], 0, b"1\n", b"")
-                t = serve(lambda c: (c.recv(8), c.sendall(query_pointer_reply(0x0002))))
-                self.assertEqual(server.run(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10), b"1\n")
+                t = serve(xkb_reply(0x02))
+                self.assertEqual(server.run(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10), b"1")
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                t = serve(xkb_reply(0x02, is_restore=True))
+                self.assertEqual(server.run(sys.executable, "-IS", str(KEYBOARD), "restore-caps", timeout=10), b"")
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                sub.return_value = subprocess.CompletedProcess([], 0, b"1", b"")
+                t = serve(xkb_reply(0x02, present=0))
+                self.assertEqual(server.run(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10), b"1")
                 t.join(timeout=5)
                 sub.assert_called_once()
                 sub.reset_mock()
@@ -1068,6 +1114,47 @@ class DesktopMcpTests(unittest.TestCase):
                 self.assertEqual(server.run("xdotool", "mousemove", "120", "340"), b"")
                 t2.join(timeout=5)
                 sub.assert_called_once()
+
+    def test_parallel_strip_png_and_adler32_combine_match_single_threaded(self):
+        import struct
+        import zlib
+        server = load_server()
+
+        for b1, b2 in (
+            (b"", b"abc"),
+            (b"hello", b""),
+            (bytes(range(256)) * 256, bytes(range(255, -1, -1)) * 257),
+            (os.urandom(65520), os.urandom(65522)),
+        ):
+            combined = server._adler32_combine([
+                (b"", zlib.adler32(b1), len(b1)),
+                (b"", zlib.adler32(b2), len(b2)),
+            ])
+            self.assertEqual(combined, zlib.adler32(b1 + b2))
+
+        w, h = 320, 220
+        raw = bytearray(os.urandom(w * h * 4))
+        with mock.patch.object(server.os, "cpu_count", return_value=4):
+            png_par = server._encode_png_bgra(raw, w, h)
+        with mock.patch.object(server.os, "cpu_count", return_value=1):
+            png_seq = server._encode_png_bgra(raw, w, h)
+
+        def decode_idat(png):
+            self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+            i = 8
+            idat = bytearray()
+            while i < len(png):
+                ln = struct.unpack_from(">I", png, i)[0]
+                kind = png[i + 4:i + 8]
+                data = png[i + 8:i + 8 + ln]
+                crc = struct.unpack_from(">I", png, i + 8 + ln)[0]
+                self.assertEqual(crc, zlib.crc32(kind + data) & 0xFFFFFFFF)
+                if kind == b"IDAT":
+                    idat += data
+                i += 12 + ln
+            return zlib.decompress(bytes(idat))
+
+        self.assertEqual(decode_idat(png_par), decode_idat(png_seq))
 
     def test_one_non_utf8_title_does_not_hide_the_other_windows(self):
         server = load_server()

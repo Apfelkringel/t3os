@@ -511,23 +511,79 @@ def x11_display_geometry(d: str, timeout: float = 5.0) -> tuple[int, int] | None
     return w, h
 
 
-def x11_caps_lock_on(d: str, timeout: float = 5.0) -> bool | None:
+def x11_clear_caps_lock(d: str, timeout: float = 10.0) -> bool | None:
     deadline = time.monotonic() + timeout
     conn = _x11_connect(d, deadline)
     if conn is None:
         return None
-    sock, root, _, _, _, _, _ = conn
+    sock, _, _, _, _, _, _ = conn
     try:
         with sock:
             rem = deadline - time.monotonic()
             if rem <= 0:
                 return None
             sock.settimeout(rem)
-            sock.sendall(struct.pack("<BxHI", 38, 2, root))
+            sock.sendall(struct.pack("<BxHHxx", 98, 5, 9) + b"XKEYBOARD\x00\x00\x00")
             rep = _x11_recv_exact(sock, 32, deadline)
-            if rep[0] != 1:
+            if rep[0] != 1 or rep[8] != 1:
                 return None
-            return bool(struct.unpack_from("<H", rep, 24)[0] & 0x02)
+            maj = rep[9]
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            sock.settimeout(rem)
+            sock.sendall(struct.pack("<BBHHH", maj, 0, 2, 1, 0) + struct.pack("<BBHHH", maj, 4, 2, 0x0100, 0))
+            rep_u = _x11_recv_exact(sock, 32, deadline)
+            rep_s = _x11_recv_exact(sock, 32, deadline)
+            if rep_u[0] != 1 or rep_u[1] != 1 or rep_s[0] != 1:
+                return None
+            if not (rep_s[11] & 0x02):
+                return False
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            sock.settimeout(rem)
+            req = struct.pack("<BBHHBBBBBBBBH", maj, 5, 4, 0x0100, 0x02, 0x00, 0, 0, 0, 0, 0, 0, 0)
+            sock.sendall(req + struct.pack("<BxH", 43, 1))
+            sync = _x11_recv_exact(sock, 32, deadline)
+            return True if sync[0] == 1 else None
+    except (OSError, EOFError, struct.error, ValueError):
+        return None
+
+
+def x11_restore_caps_lock(d: str, timeout: float = 10.0) -> bool | None:
+    deadline = time.monotonic() + timeout
+    conn = _x11_connect(d, deadline)
+    if conn is None:
+        return None
+    sock, _, _, _, _, _, _ = conn
+    try:
+        with sock:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            sock.settimeout(rem)
+            sock.sendall(struct.pack("<BxHHxx", 98, 5, 9) + b"XKEYBOARD\x00\x00\x00")
+            rep = _x11_recv_exact(sock, 32, deadline)
+            if rep[0] != 1 or rep[8] != 1:
+                return None
+            maj = rep[9]
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            sock.settimeout(rem)
+            sock.sendall(struct.pack("<BBHHH", maj, 0, 2, 1, 0))
+            rep_u = _x11_recv_exact(sock, 32, deadline)
+            if rep_u[0] != 1 or rep_u[1] != 1:
+                return None
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            sock.settimeout(rem)
+            req = struct.pack("<BBHHBBBBBBBBH", maj, 5, 4, 0x0100, 0x02, 0x02, 0, 0, 0, 0, 0, 0, 0)
+            sock.sendall(req + struct.pack("<BxH", 43, 1))
+            sync = _x11_recv_exact(sock, 32, deadline)
+            return True if sync[0] == 1 else None
     except (OSError, EOFError, struct.error, ValueError):
         return None
 
@@ -634,9 +690,14 @@ def _x11_fast_run(d: str, args: tuple[str, ...], timeout: float) -> bytes | None
         if args[2] == os.path.join(base, "wait_button.py") and args[3] in ("1", "2", "3", "4", "5"):
             if x11_wait_button_release(d, int(args[3]), timeout):
                 return b""
-        elif args[2] == os.path.join(base, "x11_keyboard.py") and args[3] == "clear-caps":
-            if x11_caps_lock_on(d, timeout) is False:
-                return b""
+        elif args[2] == os.path.join(base, "x11_keyboard.py"):
+            if args[3] == "clear-caps":
+                cleared = x11_clear_caps_lock(d, timeout)
+                if cleared is not None:
+                    return b"1" if cleared else b""
+            elif args[3] == "restore-caps":
+                if x11_restore_caps_lock(d, timeout):
+                    return b""
     return None
 
 
@@ -741,6 +802,104 @@ def x11_app_windows(d: str, first_only: bool = False, timeout: float = 10.0) -> 
         return False, None
 
 
+_shot_pool_lock = threading.Lock()
+_shot_work = None
+_shot_workers = 0
+
+
+def _ensure_shot_pool() -> tuple[object, int]:
+    global _shot_work, _shot_workers
+    if _shot_work is not None:
+        return _shot_work, _shot_workers
+    with _shot_pool_lock:
+        if _shot_work is None:
+            import queue
+            q: queue.SimpleQueue = queue.SimpleQueue()
+            n = min(4, max(1, os.cpu_count() or 1))
+
+            def worker() -> None:
+                while True:
+                    idx, fn, arg, results, remaining, done = q.get()
+                    try:
+                        results[idx] = (True, fn(*arg))
+                    except Exception as err:
+                        results[idx] = (False, err)
+                    with done[0]:
+                        remaining[0] -= 1
+                        if remaining[0] == 0:
+                            done[1].set()
+
+            for _ in range(n):
+                threading.Thread(target=worker, daemon=True).start()
+            _shot_work, _shot_workers = q, n
+    return _shot_work, _shot_workers
+
+
+def _adler32_combine(parts: list[tuple[bytes, int, int]]) -> int:
+    mod = 65521
+    adler = 1
+    for _, a2, n2 in parts:
+        rem = n2 % mod
+        s1 = adler & 0xFFFF
+        s2 = (adler >> 16) & 0xFFFF
+        s2 = (s2 + rem * s1 + ((a2 >> 16) & 0xFFFF) + mod - rem) % mod
+        s1 = (s1 + (a2 & 0xFFFF) + mod - 1) % mod
+        adler = (s2 << 16) | s1
+    return adler
+
+
+def _encode_png_strip(raw: bytearray, w: int, y0: int, y1: int) -> tuple[bytes, int, int]:
+    sh = y1 - y0
+    row_bgra = w * 4
+    row_rgb = w * 3
+    stride = row_rgb + 1
+    s0, s1 = y0 * row_bgra, y1 * row_bgra
+    rgb = bytearray(w * sh * 3)
+    rgb[0::3] = raw[s0 + 2:s1:4]
+    rgb[1::3] = raw[s0 + 1:s1:4]
+    rgb[2::3] = raw[s0:s1:4]
+    rows = bytearray(stride * sh)
+    for y in range(sh):
+        o = y * stride + 1
+        rows[o:o + row_rgb] = rgb[y * row_rgb:(y + 1) * row_rgb]
+    co = zlib.compressobj(1, zlib.DEFLATED, -15)
+    return co.compress(rows) + co.flush(zlib.Z_SYNC_FLUSH), zlib.adler32(rows), len(rows)
+
+
+def _encode_png_bgra(raw: bytearray, w: int, h: int) -> bytes:
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    if h >= 64 and w * h >= 65536 and (os.cpu_count() or 1) > 1:
+        q, n = _ensure_shot_pool()
+        strip_h = (h + n - 1) // n
+        strips = [(y, min(h, y + strip_h)) for y in range(0, h, strip_h)]
+        results: list = [None] * len(strips)
+        remaining = [len(strips)]
+        done = (threading.Lock(), threading.Event())
+        for idx, (y0, y1) in enumerate(strips):
+            q.put((idx, _encode_png_strip, (raw, w, y0, y1), results, remaining, done))
+        done[1].wait()
+        parts: list[tuple[bytes, int, int]] = []
+        for ok, val in results:
+            if not ok:
+                raise val
+            parts.append(val)
+        adler = _adler32_combine(parts)
+        idat = b"\x78\x01" + b"".join(p[0] for p in parts) + b"\x01\x00\x00\xff\xff" + struct.pack(">I", adler)
+    else:
+        row_rgb = w * 3
+        stride = row_rgb + 1
+        rgb = bytearray(w * h * 3)
+        rgb[0::3] = raw[2::4]
+        rgb[1::3] = raw[1::4]
+        rgb[2::3] = raw[0::4]
+        rows = bytearray(stride * h)
+        for y in range(h):
+            o = y * stride + 1
+            rows[o:o + row_rgb] = rgb[y * row_rgb:(y + 1) * row_rgb]
+        idat = zlib.compress(rows, 1)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+
+
 def x11_screenshot(d: str, timeout: float = 30.0) -> bytes | None:
     """Grab the root window over a local X11 Unix socket and encode PNG (level 1).
     Returns None for non-local displays, non-32bpp RGB888 visuals, or socket errors
@@ -773,18 +932,7 @@ def x11_screenshot(d: str, timeout: float = 30.0) -> bytes | None:
         return None
     if len(raw) > expected:
         del raw[expected:]
-    row_rgb = w * 3
-    stride = row_rgb + 1
-    rgb = bytearray(w * h * 3)
-    rgb[0::3] = raw[2::4]
-    rgb[1::3] = raw[1::4]
-    rgb[2::3] = raw[0::4]
-    rows = bytearray(stride * h)
-    for y in range(h):
-        o = y * stride + 1
-        rows[o:o + row_rgb] = rgb[y * row_rgb:(y + 1) * row_rgb]
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", zlib.compress(rows, 1)) + _png_chunk(b"IEND", b"")
+    return _encode_png_bgra(raw, w, h)
 
 
 @tool
