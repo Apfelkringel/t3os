@@ -1166,6 +1166,19 @@ xdpyinfo() { echo "  dimensions:    1440x900 pixels"; }
         self.assertEqual(present.returncode, 0, present.stderr)
         self.assertEqual(present.stdout.strip(), "")
 
+        # If systemctl --user show-environment fails, never overwrite PATH with defaults.
+        fail_mocks = mocks.replace(
+            'printf \'BASH_ENV=/usr/local/lib/t3os/agent-shell.sh\\nPATH=%s\\n\' "$mgr_path" ;;',
+            'return 1 ;;',
+        )
+        failed_env = subprocess.run(
+            ["bash", "-c", fail_mocks + restart_fn + "\n" + refresh],
+            env={"HOME": "/home/tester", "FORCE": "1"},
+            text=True, capture_output=True,
+        )
+        self.assertNotEqual(failed_env.returncode, 0)
+        self.assertNotIn("set-env:", failed_env.stdout)
+
 
 class GitHubSetupTests(unittest.TestCase):
     def test_final_checks_fail_without_a_login_or_the_authentication_message(self):

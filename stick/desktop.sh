@@ -107,21 +107,22 @@ done
 # and tmux sessions in its control group.
 r 'systemctl --user daemon-reload &&
    if systemctl --user -q is-active dbus; then systemctl --user reload dbus; fi &&
-   if systemctl --user show-environment | grep -Fxq "DISPLAY=:99"; then
+   mgr_env=$(systemctl --user show-environment) &&
+   if printf "%s\n" "$mgr_env" | grep -Fxq "DISPLAY=:99"; then
      systemctl --user unset-environment DISPLAY
    fi &&
-   if ! systemctl --user show-environment | grep -q "^BASH_ENV="; then
+   if ! printf "%s\n" "$mgr_env" | grep -q "^BASH_ENV="; then
      systemctl --user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh
    fi &&
    if [ -n "${HOME:-}" ]; then
-     cur_path=$(systemctl --user show-environment | sed -n "s/^PATH=//p" | head -n 1)
-     add_path=""
+     cur_path=$(printf "%s\n" "$mgr_env" | sed -n "s/^PATH=//p" | head -n 1) &&
+     add_path="" &&
      for dir in "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/go/bin" "$HOME/.local/share/vite-plus/bin" "$HOME/.local/share/pnpm/bin" "$HOME/.bun/bin" "$HOME/.opencode/bin" "$HOME/.vite-plus/bin"; do
        case ":$cur_path:" in
          *":$dir:"*) ;;
          *) add_path="${add_path:+$add_path:}$dir" ;;
        esac
-     done
+     done &&
      if [ -n "$add_path" ]; then
        systemctl --user set-environment "PATH=${add_path}:${cur_path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
      fi

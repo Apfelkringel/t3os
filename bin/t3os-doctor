@@ -2115,7 +2115,7 @@ def mask_user_services_detail(detail: str) -> str:
         body = body[:more_match.start()]
     masked = []
     for unit in (item.strip() for item in body.split(",") if item.strip()):
-        if unit in PUBLIC_USER_UNITS or re.fullmatch(r"t3os-space-\d+(?:-[a-z0-9-]+)?\.(?:service|slice)", unit):
+        if unit in PUBLIC_USER_UNITS or re.fullmatch(r"t3os-space-\d+(?:-x-[0-9a-f]{8}\.service|\.slice)", unit):
             masked.append(unit)
         else:
             masked.append("[redacted]")

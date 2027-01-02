@@ -1255,13 +1255,17 @@ class ParserTests(unittest.TestCase):
                     "sandbox.kvm": "no access: sudo usermod -aG kvm octocat, then reboot",
                     "limits.disk": "not mounted: /home/octocat/.t3/userdata, /home/octocat/.t3/runtime",
                     "screen.browser": "error in '/home/octocat/.cache/x' from 192.0.2.20 or 2001:db8:0:1::3",
-                    "jobs.user-services": "user manager degraded (failed: secret-client-sync.service, t3os-browser.service, t3os-run-acme.service (+1 more))",
+                    "jobs.user-services": "user manager degraded (failed: secret-client-sync.service, t3os-browser.service, t3os-space-1-client-acme.service (+1 more))",
                 }.items()}}
         shared = doctor.mask(host, 1)
         for private in ("octocat", "attic", "your-tailnet", "192.0.2", "2001", "secret-client-sync", "acme"):
             self.assertNotIn(private, str(shared))
         self.assertEqual(shared["checks"]["jobs.user-services"]["detail"],
                          "user manager degraded (failed: [redacted], t3os-browser.service, [redacted] (+1 more))")
+        self.assertEqual(
+            doctor.mask_user_services_detail("user manager degraded (failed: t3os-space-1.slice, t3os-space-2-x-a1b2c3d4.service)"),
+            "user manager degraded (failed: t3os-space-1.slice, t3os-space-2-x-a1b2c3d4.service)",
+        )
         self.assertEqual(shared["checks"]["boot.kernel"]["detail"], "7.3.0-15-generic")
         error = doctor.mask({"name": "octocat@attic-pc", "error": "octocat@attic-pc: Permission denied (publickey).",
                              "checks": {}}, 2)["error"]
