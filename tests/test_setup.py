@@ -1140,9 +1140,27 @@ xdpyinfo() { echo "  dimensions:    1440x900 pixels"; }
         self.assertIn("set-env:/home/tester/.local/bin:", missing.stdout)
         self.assertTrue(missing.stdout.strip().endswith(":/usr/bin:/bin"))
 
-        present = subprocess.run(
+        partial = subprocess.run(
             ["bash", "-c", mocks + restart_fn + "\n" + refresh],
             env={"HOME": "/home/tester", "mgr_path": "/home/tester/.local/bin:/usr/bin", "FORCE": "1"},
+            text=True, capture_output=True,
+        )
+        self.assertEqual(partial.returncode, 0, partial.stderr)
+        new_path = partial.stdout.strip().removeprefix("set-env:")
+        parts = new_path.split(":")
+        self.assertEqual(parts.count("/home/tester/.local/bin"), 1)
+        self.assertIn("/home/tester/.local/share/vite-plus/bin", parts)
+        self.assertIn("/home/tester/.bun/bin", parts)
+
+        all_dirs = ":".join([
+            "/home/tester/.local/bin", "/home/tester/.cargo/bin", "/home/tester/go/bin",
+            "/home/tester/.local/share/vite-plus/bin", "/home/tester/.local/share/pnpm/bin",
+            "/home/tester/.bun/bin", "/home/tester/.opencode/bin", "/home/tester/.vite-plus/bin",
+            "/usr/bin",
+        ])
+        present = subprocess.run(
+            ["bash", "-c", mocks + restart_fn + "\n" + refresh],
+            env={"HOME": "/home/tester", "mgr_path": all_dirs, "FORCE": "1"},
             text=True, capture_output=True,
         )
         self.assertEqual(present.returncode, 0, present.stderr)

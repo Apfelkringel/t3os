@@ -758,27 +758,67 @@ def shell_plain_path(box: Box) -> Result:
     return (FAIL, "not on the plain ssh PATH: " + ", ".join(missing)) if missing else (OK, "")
 
 
+SERVICE_PATH_DIRS = (
+    ".local/bin",
+    ".cargo/bin",
+    "go/bin",
+    ".local/share/vite-plus/bin",
+    ".local/share/pnpm/bin",
+    ".bun/bin",
+    ".opencode/bin",
+    ".vite-plus/bin",
+)
+PUBLIC_USER_UNITS = frozenset({
+    "at-spi-dbus-bus.service",
+    "dbus.service",
+    "pipewire.service",
+    "pipewire-pulse.service",
+    "ssh-agent.service",
+    "t3code.service",
+    "t3os-browser.service",
+    "t3os-display.service",
+    "t3os-panel.service",
+    "t3os-spaced.service",
+    "t3os-update-agents.service",
+    "t3os-update-agents.timer",
+    "t3os-wm.service",
+    "wireplumber.service",
+    "xdg-desktop-portal.service",
+})
+
+
 @check("shell", "service-path", linux_only=True)
 def shell_service_path(box: Box) -> Result:
     if not MANIFEST.is_file():
         return SKIP, "no t3os manifest"
-    local_bin = str(box.home / ".local/bin")
+    required = [box.home / ".local/bin"] + [
+        box.home / rel for rel in SERVICE_PATH_DIRS[1:] if (box.home / rel).is_dir()
+    ]
     dropin_lines = [line.strip() for line in read(PATH_ENV_DROPIN).splitlines()
                     if line.strip() and not line.lstrip().startswith("#")]
     has_dropin = any(line.startswith("PATH=") and ".local/bin" in line for line in dropin_lines)
     rc, out, _ = run(["systemctl", "--user", "show-environment"], env=box.env)
-    mgr_path = next((line.split("=", 1)[1] for line in out.splitlines() if line.startswith("PATH=")), "") if rc == 0 else ""
-    t3_path = next((e.split("=", 1)[1] for e in box.t3_env if e.startswith("PATH=")), "")
+    mgr_parts = set(next((line.split("=", 1)[1] for line in out.splitlines() if line.startswith("PATH=")), "").split(":")) if rc == 0 else set()
+    t3_parts = set(next((e.split("=", 1)[1] for e in box.t3_env if e.startswith("PATH=")), "").split(":"))
     issues = []
     if not has_dropin:
         issues.append(f"user-service PATH drop-in missing ({PATH_ENV_DROPIN})")
-    if rc == 0 and local_bin not in mgr_path.split(":"):
-        issues.append("systemd --user PATH lacks ~/.local/bin (run stick/desktop.sh or restart user manager)")
-    elif box.t3_env and local_bin not in t3_path.split(":"):
-        issues.append("T3 server PATH lacks ~/.local/bin yet (restart t3code.service)")
+    if rc != 0:
+        issues.append("cannot read systemd --user environment")
+    else:
+        missing_mgr = [d for d in required if str(d) not in mgr_parts]
+        if missing_mgr:
+            labels = ", ".join(box.label(d) for d in missing_mgr)
+            issues.append(f"systemd --user PATH lacks {labels} (run stick/desktop.sh or restart user manager)")
+        elif box.t3_env:
+            missing_t3 = [d for d in required if str(d) not in t3_parts]
+            if missing_t3:
+                labels = ", ".join(box.label(d) for d in missing_t3)
+                issues.append(f"T3 server PATH lacks {labels} yet (restart t3code.service)")
     if issues:
         return WARN, "; ".join(issues)
-    return OK, "systemd --user and T3 server include ~/.local/bin"
+    scope = "systemd --user and T3 server include" if box.t3_env else "systemd --user includes"
+    return OK, f"{scope} user tool PATH"
 
 
 @check("shell", "node")
@@ -2062,6 +2102,26 @@ def masker(box: str, names, user: str, private=()) -> Callable[[str], str]:
     return clean
 
 
+def mask_user_services_detail(detail: str) -> str:
+    """Keep t3os/system unit names readable in shared reports; redact custom user unit names."""
+    match = re.match(r"^(user manager degraded \(failed: )(.+)(\))$", detail)
+    if not match:
+        return detail
+    prefix, body, suffix = match.group(1), match.group(2), match.group(3)
+    more = ""
+    more_match = re.search(r"( \(\+\d+ more\))$", body)
+    if more_match:
+        more = more_match.group(1)
+        body = body[:more_match.start()]
+    masked = []
+    for unit in (item.strip() for item in body.split(",") if item.strip()):
+        if unit in PUBLIC_USER_UNITS or re.fullmatch(r"t3os-space-\d+(?:-[a-z0-9-]+)?\.(?:service|slice)", unit):
+            masked.append(unit)
+        else:
+            masked.append("[redacted]")
+    return f"{prefix}{', '.join(masked)}{more}{suffix}"
+
+
 def mask(host: dict, number: int) -> dict:
     """A result for a public bug report: no host, user, tailnet, address or key."""
     box = f"box{number}"
@@ -2075,7 +2135,11 @@ def mask(host: dict, number: int) -> dict:
         before = (r"resolve hostname|connect to host|host key (?:is known )?for|authenticity of host|offending key for|connection to"
                   r"|connection (?:closed|reset) by(?! remote host)|negotiate with|timeout, server")
         safe["error"] = clean(re.sub(rf"(?i)({before}) ('?)[^\s']+?(?=:? |'|$)", rf"\1 \2{box}", host["error"]))
-    safe["checks"] = {k: {"status": c["status"], "detail": clean(c["detail"])} for k, c in host["checks"].items()}
+    safe["checks"] = {
+        k: {"status": c["status"],
+            "detail": clean(mask_user_services_detail(c["detail"]) if k == "jobs.user-services" else c["detail"])}
+        for k, c in host["checks"].items()
+    }
     return safe
 
 

@@ -1303,7 +1303,7 @@ class UpdateTests(CommandTests):
         os.utime(dead_link, (age_2h, age_2h), follow_symlinks=False)
         os.utime(dead_link_prof, (age_2h, age_2h))
 
-        # Live profile pointing to a live Unix socket -> MUST be kept.
+        # Live profile pointing to a live Unix socket -> MUST be kept (including unnormalized // paths).
         live_sock_dir = tmp_dir / "com.google.Chrome.live01"
         live_sock_dir.mkdir()
         live_sock = live_sock_dir / "SingletonSocket"
@@ -1317,6 +1317,22 @@ class UpdateTests(CommandTests):
         live_link.symlink_to(live_sock)
         os.utime(live_link, (age_2h, age_2h), follow_symlinks=False)
         os.utime(live_link_prof, (age_2h, age_2h))
+
+        # Double-slash live socket path in /proc/net/unix (e.g. TMPDIR=/tmp/) MUST still protect the profile.
+        slash_sock_dir = tmp_dir / "com.google.Chrome.slash01"
+        slash_sock_dir.mkdir()
+        slash_sock = slash_sock_dir / "SingletonSocket"
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(str(slash_sock))
+        os.utime(slash_sock, (age_2h, age_2h), follow_symlinks=False)
+        os.utime(slash_sock_dir, (age_2h, age_2h))
+        slash_prof = tmp_dir / "playwright_chromiumdev_profile-slashsock"
+        slash_prof.mkdir()
+        slash_link = slash_prof / "SingletonSocket"
+        slash_raw = str(slash_sock_dir).replace("/tmp/", "/tmp//", 1) + "/SingletonSocket"
+        slash_link.symlink_to(slash_raw)
+        os.utime(slash_link, (age_2h, age_2h), follow_symlinks=False)
+        os.utime(slash_prof, (age_2h, age_2h))
 
         # Unexpected non-socket target for SingletonSocket -> fail closed (MUST be kept).
         reg_target = tmp_dir / "not-a-socket"
@@ -1345,7 +1361,7 @@ class UpdateTests(CommandTests):
         with mock.patch.object(t3os, "live_unix_sockets", return_value=None):
             self.assertTrue(t3os.dir_has_live_socket(dangling_prof))
 
-        live_set = {str(live_sock), os.path.realpath(str(live_sock))}
+        live_set = {str(live_sock), os.path.realpath(str(live_sock)), slash_raw}
         with mock.patch.dict(os.environ, {"T3CODE_HOME": str(home / ".t3")}), \
                 mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
                 mock.patch.object(t3os.Path, "home", return_value=home), \
@@ -1357,7 +1373,7 @@ class UpdateTests(CommandTests):
             self.assertIn("Removed 3 item(s)", out)
             for gone in (dangling_prof, dead_link_prof, dead_sock_dir):
                 self.assertFalse(gone.exists(), gone)
-            for kept in (live_sock_dir, live_link_prof, weird_prof, fresh_chrome, recent_pytest, recent_art):
+            for kept in (live_sock_dir, live_link_prof, slash_sock_dir, slash_prof, weird_prof, fresh_chrome, recent_pytest, recent_art):
                 self.assertTrue(kept.exists(), kept)
 
     def test_clean_reclaims_chrome_files_and_node_cache_files_safely(self):

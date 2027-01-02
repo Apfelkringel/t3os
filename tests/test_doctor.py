@@ -619,7 +619,9 @@ class ShellTests(unittest.TestCase):
             home = Path(tmp)
             manifest = home / "AGENTS.md"
             dropin = home / "99-t3os-path.conf"
-            box = mock.Mock(home=home, env={}, t3_env=[])
+            vite_bin = home / ".local/share/vite-plus/bin"
+            vite_bin.mkdir(parents=True)
+            box = mock.Mock(home=home, env={}, t3_env=[], label=lambda p: str(p).replace(str(home), "~"))
             with mock.patch.object(doctor, "MANIFEST", manifest), \
                     mock.patch.object(doctor, "PATH_ENV_DROPIN", dropin):
                 self.assertEqual(doctor.shell_service_path(box)[0], doctor.SKIP)
@@ -628,15 +630,28 @@ class ShellTests(unittest.TestCase):
                     status, detail = doctor.shell_service_path(box)
                     self.assertEqual(status, doctor.WARN)
                     self.assertIn("drop-in missing", detail)
-                    self.assertIn("systemd --user PATH lacks ~/.local/bin", detail)
+                    self.assertIn("~/.local/bin", detail)
+                    self.assertIn("~/.local/share/vite-plus/bin", detail)
                 dropin.write_text("PATH=${HOME}/.local/bin:${PATH}\n")
-                box.t3_env = ["PATH=/usr/bin:/bin"]
+                # Failed systemctl query must warn, never return OK.
+                for bad_rc in (1, None):
+                    with mock.patch.object(doctor, "run", return_value=(bad_rc, "", "dbus error")):
+                        status, detail = doctor.shell_service_path(box)
+                        self.assertEqual(status, doctor.WARN)
+                        self.assertIn("cannot read systemd --user environment", detail)
+                # Having only ~/.local/bin still warns when installed vite-plus/bin is missing.
                 with mock.patch.object(doctor, "run", return_value=(0, f"PATH={home}/.local/bin:/usr/bin\n", "")):
                     status, detail = doctor.shell_service_path(box)
                     self.assertEqual(status, doctor.WARN)
+                    self.assertIn("~/.local/share/vite-plus/bin", detail)
+                full_path = f"{home}/.local/bin:{vite_bin}:/usr/bin"
+                box.t3_env = ["PATH=/usr/bin:/bin"]
+                with mock.patch.object(doctor, "run", return_value=(0, f"PATH={full_path}\n", "")):
+                    status, detail = doctor.shell_service_path(box)
+                    self.assertEqual(status, doctor.WARN)
                     self.assertIn("restart t3code.service", detail)
-                box.t3_env = [f"PATH={home}/.local/bin:/usr/bin"]
-                with mock.patch.object(doctor, "run", return_value=(0, f"PATH={home}/.local/bin:/usr/bin\n", "")):
+                box.t3_env = [f"PATH={full_path}"]
+                with mock.patch.object(doctor, "run", return_value=(0, f"PATH={full_path}\n", "")):
                     self.assertEqual(doctor.shell_service_path(box)[0], doctor.OK)
 
 
@@ -1240,10 +1255,13 @@ class ParserTests(unittest.TestCase):
                     "sandbox.kvm": "no access: sudo usermod -aG kvm octocat, then reboot",
                     "limits.disk": "not mounted: /home/octocat/.t3/userdata, /home/octocat/.t3/runtime",
                     "screen.browser": "error in '/home/octocat/.cache/x' from 192.0.2.20 or 2001:db8:0:1::3",
+                    "jobs.user-services": "user manager degraded (failed: secret-client-sync.service, t3os-browser.service, t3os-run-acme.service (+1 more))",
                 }.items()}}
         shared = doctor.mask(host, 1)
-        for private in ("octocat", "attic", "your-tailnet", "192.0.2", "2001"):
+        for private in ("octocat", "attic", "your-tailnet", "192.0.2", "2001", "secret-client-sync", "acme"):
             self.assertNotIn(private, str(shared))
+        self.assertEqual(shared["checks"]["jobs.user-services"]["detail"],
+                         "user manager degraded (failed: [redacted], t3os-browser.service, [redacted] (+1 more))")
         self.assertEqual(shared["checks"]["boot.kernel"]["detail"], "7.3.0-15-generic")
         error = doctor.mask({"name": "octocat@attic-pc", "error": "octocat@attic-pc: Permission denied (publickey).",
                              "checks": {}}, 2)["error"]

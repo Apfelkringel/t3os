@@ -1526,7 +1526,12 @@ def live_unix_sockets() -> Optional[set]:
     for line in lines[1:]:
         parts = line.split(None, 7)
         if len(parts) == 8:
-            paths.add(parts[7].strip())
+            raw = parts[7].strip()
+            paths.add(raw)
+            if raw.startswith("/"):
+                paths.add(os.path.normpath(raw))
+                with contextlib.suppress(OSError):
+                    paths.add(os.path.realpath(raw))
     return paths
 
 
@@ -1534,8 +1539,21 @@ def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> boo
     """True when folder contains any live (or unverifiable) Unix domain socket."""
     if live_sockets is None:
         live_sockets = live_unix_sockets()
-    prefix = str(folder).rstrip("/") + "/"
-    if live_sockets is not None and any(p.startswith(prefix) or p == str(folder) for p in live_sockets):
+    expanded_live: Optional[set] = None
+    if live_sockets is not None:
+        expanded_live = set(live_sockets)
+        for sock_path in live_sockets:
+            if sock_path.startswith("/"):
+                expanded_live.add(os.path.normpath(sock_path))
+                with contextlib.suppress(OSError):
+                    expanded_live.add(os.path.realpath(sock_path))
+    folder_candidates = {str(folder), os.path.normpath(str(folder))}
+    with contextlib.suppress(OSError):
+        folder_candidates.add(os.path.realpath(str(folder)))
+    prefixes = tuple(c.rstrip("/") + "/" for c in folder_candidates)
+    if expanded_live is not None and any(
+        p in folder_candidates or p.startswith(prefixes) for p in expanded_live
+    ):
         return True
     try:
         with os.scandir(folder) as entries:
@@ -1547,7 +1565,7 @@ def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> boo
                 except OSError:
                     return True
                 if entry.name == "SingletonSocket" and stat.S_ISLNK(st.st_mode):
-                    if live_sockets is None:
+                    if expanded_live is None:
                         return True
                     try:
                         raw_target = os.readlink(entry.path)
@@ -1562,7 +1580,7 @@ def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> boo
                         real_target = os.path.realpath(entry.path)
                     except OSError:
                         return True
-                    if norm_target in live_sockets or real_target in live_sockets:
+                    if raw_target in expanded_live or norm_target in expanded_live or real_target in expanded_live:
                         return True
                     try:
                         target_st = os.lstat(real_target)
@@ -1575,8 +1593,11 @@ def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> boo
                     return True
                 if not stat.S_ISSOCK(st.st_mode):
                     continue
-                if live_sockets is not None:
-                    if entry.path in live_sockets:
+                if expanded_live is not None:
+                    entry_candidates = {entry.path, os.path.normpath(entry.path)}
+                    with contextlib.suppress(OSError):
+                        entry_candidates.add(os.path.realpath(entry.path))
+                    if entry_candidates & expanded_live:
                         return True
                     continue
                 try:

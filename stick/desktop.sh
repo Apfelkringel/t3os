@@ -115,10 +115,16 @@ r 'systemctl --user daemon-reload &&
    fi &&
    if [ -n "${HOME:-}" ]; then
      cur_path=$(systemctl --user show-environment | sed -n "s/^PATH=//p" | head -n 1)
-     case ":$cur_path:" in
-       *":$HOME/.local/bin:"*) ;;
-       *) systemctl --user set-environment "PATH=$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.local/share/vite-plus/bin:$HOME/.local/share/pnpm/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$HOME/.vite-plus/bin:${cur_path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" ;;
-     esac
+     add_path=""
+     for dir in "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/go/bin" "$HOME/.local/share/vite-plus/bin" "$HOME/.local/share/pnpm/bin" "$HOME/.bun/bin" "$HOME/.opencode/bin" "$HOME/.vite-plus/bin"; do
+       case ":$cur_path:" in
+         *":$dir:"*) ;;
+         *) add_path="${add_path:+$add_path:}$dir" ;;
+       esac
+     done
+     if [ -n "$add_path" ]; then
+       systemctl --user set-environment "PATH=${add_path}:${cur_path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+     fi
    fi &&
    wm_active=0 &&
    if systemctl --user -q is-active t3os-wm; then wm_active=1; fi &&
