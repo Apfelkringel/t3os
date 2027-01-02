@@ -662,12 +662,17 @@ def daemon() -> None:
 
 def request(conn: socket.socket, msg: dict) -> dict:
     conn.sendall((json.dumps(msg) + "\n").encode())
-    return json.loads(conn.makefile().readline())
+    with conn.makefile() as reply:
+        line = reply.readline()
+    if not line:
+        raise ConnectionError("the t3os-space daemon closed the connection")
+    return json.loads(line)
 
 
-def connect() -> socket.socket:
+def connect(timeout: float | None = 10.0) -> socket.socket:
     own_dir()
     conn = socket.socket(socket.AF_UNIX)
+    conn.settimeout(timeout)
     try:
         conn.connect(SOCK)
     except OSError:
@@ -677,7 +682,7 @@ def connect() -> socket.socket:
 
 
 def live() -> dict[str, str]:
-    with connect() as conn:
+    with connect(timeout=5.0) as conn:
         return request(conn, {"op": "list"})["spaces"]
 
 
@@ -692,7 +697,7 @@ def main() -> None:
         for _ in range(100):
             if os.path.exists(SOCK):
                 with contextlib.suppress(FileNotFoundError, ConnectionRefusedError):
-                    conn = connect()
+                    conn = connect(timeout=10.0)
                     break
             time.sleep(0.1)
         else:
@@ -703,6 +708,7 @@ def main() -> None:
                 if reply.get("error") == "bad request reserve":
                     sys.exit("This older screen service cannot reserve a restart. Reboot when idle, then retry setup.")
                 sys.exit(reply.get("error") or "Cannot check for open screens")
+            conn.settimeout(None)
             subprocess.run(sys.argv[2:], check=True)
     elif cmd == "view":
         n = int(sys.argv[2])
@@ -723,10 +729,11 @@ def main() -> None:
               item("Browser", "gtk-launch t3os-chrome"), item("Terminal", "xterm"),
               "</openbox_pipe_menu>", sep="\n")
     elif cmd == "hold":
-        with connect() as conn:
+        with connect(timeout=60.0) as conn:
             reply = request(conn, {"op": "create", "label": "manual test"})
             if "error" in reply:
                 sys.exit(reply["error"])
+            conn.settimeout(None)
             print(reply)
             try:
                 input("Holding the space. Press Enter or Ctrl+C to destroy it. ")

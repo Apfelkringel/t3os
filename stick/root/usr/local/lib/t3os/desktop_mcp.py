@@ -33,6 +33,7 @@ import time
 
 SHARED_DISPLAY = os.environ.get("T3OS_DISPLAY")
 SPACES = "/tmp/t3os-spaces"
+DAEMON_TIMEOUT = 60  # seconds to wait for a single t3os-spaced reply (create waits up to 10 s for Xvnc)
 BUTTONS = {"left": "1", "middle": "2", "right": "3"}
 SCROLL = {"up": "4", "down": "5", "left": "6", "right": "7"}
 KEYS_WAIT = 0.2  # seconds an app needs to read its keys before and after a change of the keyboard
@@ -82,6 +83,7 @@ def daemon(msg: dict, retry: bool = True) -> dict:
             raise RuntimeError(f"{SPACES} does not belong to this user, so this session gets no screen. The open "
                                f"screens of user ID {owner.st_uid} can be in it. Ask your user before you delete it.")
         conn = socket.socket(socket.AF_UNIX)
+        conn.settimeout(DAEMON_TIMEOUT)
         try:
             conn.connect(f"{SPACES}/ctl.sock")
         except OSError as error:
@@ -89,11 +91,19 @@ def daemon(msg: dict, retry: bool = True) -> dict:
             raise RuntimeError(f"the screen service does not answer ({error}). After a start of the PC it "
                                "can need 40 seconds. Wait, then try again.") from None
         space["conn"], space["io"] = conn, conn.makefile()
+    conn = space["conn"]
+    conn.settimeout(DAEMON_TIMEOUT)
     try:
-        space["conn"].sendall((json.dumps(msg) + "\n").encode())
+        conn.sendall((json.dumps(msg) + "\n").encode())
         line = space["io"].readline()
         if not line:
             raise ConnectionError("the t3os-space daemon closed the connection")
+    except TimeoutError:
+        drop()
+        raise RuntimeError(
+            f"the t3os-space daemon did not reply within {DAEMON_TIMEOUT} seconds. "
+            "Check t3os-spaced before retrying."
+        ) from None
     except OSError:
         # The daemon restarted, which deleted this session's screen. Start over
         # with a new one, so the session keeps working.
@@ -102,6 +112,10 @@ def daemon(msg: dict, retry: bool = True) -> dict:
             raise RuntimeError("this session has no screen now. t3os-spaced restarted and "
                                "removed it. Call screen_info for a new screen.")
         return daemon(msg, retry=False)
+    else:
+        # Keep the persistent socket blocking outside RPCs so owned()'s MSG_DONTWAIT
+        # peek returns immediately instead of waiting on a socket timeout.
+        conn.settimeout(None)
     reply = json.loads(line)
     if "error" in reply:
         raise RuntimeError(reply["error"])

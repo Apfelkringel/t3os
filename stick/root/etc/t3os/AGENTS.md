@@ -4,7 +4,7 @@
 - If a tool is missing, install it: `sudo apt-get install -y <package>`. Do not work around a missing tool.
 - Shells start headless. For headless tests, you do not need a screen. Use `env -u DISPLAY <command>` if a display was inherited.
 - To open, test or screenshot a web page, use headless Chrome (in Playwright, `channel: "chrome"`), not the desktop tools. Use your screen for a login, or if your user wants to watch.
-- For a persistent signed-in browser across sessions, use `t3os browser status` (or `t3os browser start` / `stop` / `url`). It runs Chrome on `:99` with loopback-only CDP at `http://127.0.0.1:9222` (`~/.local/share/t3os/browser`), separate from private per-session screens.
+- For a persistent signed-in browser across sessions, use `t3os browser status` (or `t3os browser start` / `stop` / `url` / `tabs` / `reset`). It runs Chrome on `:99` with loopback-only CDP at `http://127.0.0.1:9222` (`~/.local/share/t3os/browser`), separate from private per-session screens.
 - For a visible app, call `screen_info` and wait for the reply. Check `echo "$DISPLAY"` in the next shell. If it differs, prefix the app command with the returned `DISPLAY=:N`. The shared viewer on `:99` is separate.
 - People can watch your screen and take control of it.
 - At the login page of a website, ask your user to sign in on your screen, not in chat. Give them the address from `screen_info`. The VNC password is in `~/.config/t3os/vnc-password` on the computer that they used for the setup. Only the last three disconnected screens keep their logins, for up to 30 minutes.

@@ -50,7 +50,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 import urllib.request
 
 GITHUB = "https://github.com/pingdotgg/t3os/releases"
@@ -70,8 +70,16 @@ DRAFTS = Path.home() / ".local/state/t3os/feedback"
 RUNS = Path.home() / ".local/state/t3os/runs"
 RUN_PREFIX = "t3os-run-"
 RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
+RUN_START_SETTLE_S = 0.15
+RUN_START_WAIT_S = 0.5
 BROWSER_UNIT = "t3os-browser.service"
 BROWSER_CDP_URL = "http://127.0.0.1:9222"
+CDP_MAX_BYTES = 1_048_576
+CACHE_PRUNERS = (
+    ("uv", ["uv", "cache", "prune"], ("uv", "uvx")),
+    ("pnpm", ["pnpm", "store", "prune"], ("pnpm", "pnpx", "pn", "pnx", "vp")),
+    ("npm", ["npm", "cache", "clean", "--force"], ("npm", "npx", "vp")),
+)
 CLEAN_TMP = Path("/tmp")
 CLEAN_DEAD_BROWSER_PREFIXES = (
     "playwright_chromiumdev_profile-",
@@ -1077,6 +1085,35 @@ def run_meta(name: str) -> dict:
         return {}
 
 
+def run_unit_properties(unit: str) -> Dict[str, str]:
+    """Read ActiveState, Result, and ExecMainStatus for a user unit."""
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "show", unit, "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus"],
+            capture_output=True, text=True, errors="replace", timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    props: Dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if sep == "=" and key in ("ActiveState", "Result", "ExecMainStatus"):
+            props[key] = value.strip()
+    return props
+
+
+def run_unit_is_live(unit: str) -> bool:
+    """True when the unit is active, activating, reloading, or deactivating."""
+    try:
+        proc = subprocess.run(["systemctl", "--user", "is-active", unit],
+                              capture_output=True, text=True, errors="replace", timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 or proc.stdout.strip() in ("active", "activating", "reloading", "deactivating")
+
+
 def run_start(args: argparse.Namespace) -> None:
     require_systemd_run()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -1087,8 +1124,7 @@ def run_start(args: argparse.Namespace) -> None:
         raise Stop(f"Working directory does not exist: {cwd}")
     name = args.name or auto_run_name(command)
     unit = run_unit(name)
-    active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=10).returncode == 0
-    if active:
+    if run_unit_is_live(unit):
         if not args.replace:
             raise Stop(f"Job {name} is already running. Stop it with: t3os run stop {name} (or pass --replace).")
         stop_proc = subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, text=True, timeout=30)
@@ -1127,7 +1163,40 @@ def run_start(args: argparse.Namespace) -> None:
     finally:
         with contextlib.suppress(OSError):
             part.unlink()
-    print(f"Started {name} ({unit})")
+    if RUN_START_SETTLE_S > 0:
+        time.sleep(RUN_START_SETTLE_S)
+    deadline = time.monotonic() + RUN_START_WAIT_S
+    props = run_unit_properties(unit)
+    while props.get("ActiveState") == "activating" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        props = run_unit_properties(unit)
+    active_state = props.get("ActiveState", "")
+    result = props.get("Result", "")
+    exit_status = props.get("ExecMainStatus", "")
+    crashed = (
+        active_state == "failed"
+        or (active_state == "inactive" and (result not in ("", "success") or exit_status not in ("", "0")))
+    )
+    if crashed:
+        reason = result or "failed"
+        if exit_status and exit_status != "0":
+            reason = f"{reason}, exit {exit_status}"
+        tail = ""
+        if shutil.which("journalctl"):
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                jproc = subprocess.run(
+                    ["journalctl", "--user", "-u", unit, "-n", "15", "--no-pager", "-o", "cat"],
+                    capture_output=True, text=True, errors="replace", timeout=5,
+                )
+                if jproc.returncode == 0:
+                    tail = jproc.stdout.strip()
+        lines = [f"Job {name} ({unit}) failed immediately ({reason})."]
+        if tail:
+            lines.append(tail)
+        lines.append(f"Inspect logs: t3os run logs {name}")
+        raise Stop("\n".join(lines))
+    suffix = " (exited with status 0)" if active_state == "inactive" and result == "success" else ""
+    print(f"Started {name} ({unit}){suffix}")
     print(f"Logs: t3os run logs {name}")
     print(f"Stop: t3os run stop {name}")
 
@@ -1238,6 +1307,8 @@ def run_stop(args: argparse.Namespace) -> None:
         if proc.returncode != 0:
             errors.append(f"{name}: {proc.stderr.strip() or f'exit {proc.returncode}'}")
         else:
+            with contextlib.suppress(OSError):
+                (RUNS / f"{name}.json").unlink(missing_ok=True)
             print(f"Stopped {name} ({unit})")
     if errors:
         raise Stop("; ".join(errors))
@@ -1250,12 +1321,21 @@ def run_command(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------- browser
 
 
-def cdp_json(path: str, timeout: float = 2.0):
+def cdp_request(path: str, method: str = "GET", timeout: float = 2.0) -> Tuple[int, bytes]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(f"{BROWSER_CDP_URL}{path}", timeout=timeout) as reply:
-        if reply.status != 200:
-            return None
-        return json.loads(reply.read(65536).decode("utf-8", errors="replace"))
+    req = urllib.request.Request(f"{BROWSER_CDP_URL}{path}", method=method)
+    with opener.open(req, timeout=timeout) as reply:
+        raw = reply.read(CDP_MAX_BYTES + 1)
+        if len(raw) > CDP_MAX_BYTES:
+            raise ValueError(f"CDP response exceeded {CDP_MAX_BYTES} bytes")
+        return reply.status, raw
+
+
+def cdp_json(path: str, method: str = "GET", timeout: float = 2.0):
+    status, raw = cdp_request(path, method=method, timeout=timeout)
+    if status != 200:
+        return None
+    return json.loads(raw.decode("utf-8", errors="replace"))
 
 
 def browser_cdp_version(timeout: float = 2.0) -> Optional[dict]:
@@ -1423,8 +1503,87 @@ def browser_url(_: argparse.Namespace) -> None:
     print(BROWSER_CDP_URL)
 
 
+def sanitize_cdp_field(value: object, limit: int = 160) -> str:
+    if not isinstance(value, str):
+        return ""
+    cleaned = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", value)
+    cleaned = "".join(ch if ch.isprintable() and ch not in "\r\n\t" else " " for ch in cleaned)
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:limit]
+
+
+def browser_page_targets(timeout: float = 2.0) -> List[dict]:
+    try:
+        pages = cdp_json("/json/list", timeout=timeout)
+    except (OSError, ValueError) as err:
+        raise Stop(f"Could not read tabs from persistent agent browser: {err}") from None
+    if not isinstance(pages, list):
+        raise Stop("Persistent agent browser did not return a valid tab list.")
+    return [p for p in pages if isinstance(p, dict) and p.get("type") == "page"]
+
+
+def browser_tabs(_: argparse.Namespace) -> None:
+    owned, reason = browser_service_owns_cdp()
+    if not owned:
+        raise Stop(f"Persistent agent browser is not running ({reason}). Start it with: t3os browser start")
+    pages = browser_page_targets(timeout=2.0)
+    if not pages:
+        print("No open page tabs.")
+        return
+    for page in pages:
+        tab_id = sanitize_cdp_field(page.get("id"), 80) or "?"
+        title = sanitize_cdp_field(page.get("title"), 80) or "(untitled)"
+        url = sanitize_cdp_field(page.get("url"), 200)
+        print(f"{tab_id}\t{title}\t{url}")
+
+
+def browser_reset(_: argparse.Namespace) -> None:
+    owned, reason = browser_service_owns_cdp()
+    if not owned:
+        raise Stop(f"Persistent agent browser is not running ({reason}). Start it with: t3os browser start")
+    pages = browser_page_targets(timeout=2.0)
+    if len(pages) == 1 and (pages[0].get("url") or "") == "about:blank":
+        print("Persistent agent browser is already clean (1 tab: about:blank).")
+        return
+    try:
+        created = cdp_json("/json/new?about:blank", method="PUT", timeout=5.0)
+    except (OSError, ValueError) as err:
+        raise Stop(f"Could not open a fresh about:blank tab; existing tabs were left untouched ({err}).") from None
+    new_id = created.get("id") if isinstance(created, dict) else None
+    if not isinstance(new_id, str) or not new_id.strip():
+        raise Stop("Could not open a fresh about:blank tab; existing tabs were left untouched.")
+    old_ids = [p["id"] for p in pages if isinstance(p.get("id"), str) and p["id"] and p["id"] != new_id]
+    closed = 0
+    failed_ids: List[str] = []
+    for tid in old_ids:
+        try:
+            status, _ = cdp_request(f"/json/close/{quote(tid, safe='')}", method="GET", timeout=3.0)
+            if 200 <= status < 300:
+                closed += 1
+            else:
+                failed_ids.append(tid)
+        except (OSError, ValueError):
+            failed_ids.append(tid)
+    if failed_ids:
+        try:
+            remaining = {p.get("id") for p in browser_page_targets(timeout=2.0)}
+            still_open = [tid for tid in failed_ids if tid in remaining]
+        except Stop:
+            still_open = failed_ids
+        if still_open:
+            raise Stop(f"Closed {closed} tab(s), but {len(still_open)} tab(s) could not be closed.")
+    print(f"Reset persistent agent browser: closed {closed} tab(s), kept 1 clean tab (about:blank).")
+
+
 def browser_command(args: argparse.Namespace) -> None:
-    {"start": browser_start, "stop": browser_stop, "status": browser_status, "url": browser_url}[args.action](args)
+    {
+        "start": browser_start,
+        "stop": browser_stop,
+        "status": browser_status,
+        "url": browser_url,
+        "tabs": browser_tabs,
+        "reset": browser_reset,
+    }[args.action](args)
 
 
 # ------------------------------------------------------------------ clean
@@ -1480,7 +1639,7 @@ def path_size_and_latest_mtime(path: Path) -> Tuple[int, float]:
 
 
 def any_process_running(names: Tuple[str, ...]) -> bool:
-    """True when any other running process matches names by command or script argv."""
+    """True when any other running process matches names by command, runner, or `python -m`."""
     try:
         proc = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
@@ -1490,22 +1649,62 @@ def any_process_running(names: Tuple[str, ...]) -> bool:
     self_pid = str(os.getpid())
     wanted = set(names)
     script_names = wanted | {f"{n}-cli.js" for n in wanted} | {f"{n}.js" for n in wanted} | {f"{n}.cjs" for n in wanted}
-    runners = {"node", "nodejs", "env", "bun"}
+    runners = {"node", "nodejs", "bun", "corepack"}
     for line in proc.stdout.splitlines():
         parts = line.strip().split()
         if len(parts) < 2 or parts[0] == self_pid:
             continue
         argv = parts[1:]
+        while argv and Path(argv[0]).name == "env":
+            argv = argv[1:]
+            while argv:
+                tok = argv[0]
+                if tok == "--":
+                    argv = argv[1:]
+                    break
+                if tok in ("-u", "--unset", "-C", "--chdir"):
+                    argv = argv[2:]
+                    continue
+                if tok.startswith("-") or "=" in tok:
+                    argv = argv[1:]
+                    continue
+                break
+        if not argv:
+            continue
         first = Path(argv[0]).name
         if first in wanted:
             return True
         if first in runners:
-            for tok in argv[1:]:
-                if tok.startswith("-") or (first == "env" and "=" in tok):
+            idx = 1
+            while idx < len(argv):
+                tok = argv[idx]
+                if tok in ("-r", "--require", "--import", "--loader"):
+                    idx += 2
+                    continue
+                if tok.startswith("-"):
+                    idx += 1
                     continue
                 if Path(tok).name in script_names:
                     return True
                 break
+        elif first == "python" or re.fullmatch(r"python3(?:\.\d+)?", first):
+            idx = 1
+            while idx < len(argv):
+                tok = argv[idx]
+                if tok == "-m":
+                    if idx + 1 < len(argv) and argv[idx + 1].split(".", 1)[0] in wanted:
+                        return True
+                    break
+                if tok.startswith("-m") and len(tok) > 2:
+                    if tok[2:].split(".", 1)[0] in wanted:
+                        return True
+                    break
+                if tok in ("-c", "--") or not tok.startswith("-"):
+                    break
+                if tok in ("-W", "-X", "--check-hash-based-pycs"):
+                    idx += 2
+                    continue
+                idx += 1
     return False
 
 
@@ -1770,21 +1969,18 @@ def clean(args: argparse.Namespace) -> None:
     t3_root = Path(env_t3) if env_t3 else home / ".t3"
     items = clean_candidates(CLEAN_TMP, home, t3_root=t3_root)
     total = sum(size for _, _, size in items)
-    cache_cmds: List[List[str]] = []
+    cache_cmds: List[Tuple[str, List[str], Tuple[str, ...]]] = []
     if args.caches:
-        if shutil.which("uv"):
-            cache_cmds.append(["uv", "cache", "prune"])
-        if shutil.which("pnpm"):
-            cache_cmds.append(["pnpm", "store", "prune"])
-        if shutil.which("npm") and not any_process_running(("npm", "npx")):
-            cache_cmds.append(["npm", "cache", "clean", "--force"])
+        for tool, cmd, guards in CACHE_PRUNERS:
+            if shutil.which(tool) and not any_process_running(guards):
+                cache_cmds.append((tool, cmd, guards))
     if not items and not cache_cmds:
         print("Nothing to clean.")
         return
     for kind, path, size in items:
         label = f"{path} (stale files)" if kind == "node-cache-files" else str(path)
         print(f"{kind:16} {format_bytes(size):>10}  {label}")
-    for cmd in cache_cmds:
+    for _, cmd, _ in cache_cmds:
         print(f"{'cache-prune':16} {'':>10}  {' '.join(cmd)}")
     if not args.apply:
         print(f"\nDry run: {len(items)} item(s), {format_bytes(total)} reclaimable. Re-run with --apply to remove.")
@@ -1910,11 +2106,19 @@ def clean(args: argparse.Namespace) -> None:
                 freed += size
         except OSError as error:
             failed.append(f"{path}: {error.strerror or error}")
-    for cmd in cache_cmds:
-        if cmd[0] == "npm" and any_process_running(("npm", "npx")):
-            print("Skipped npm cache clean: npm or npx started running")
+    for tool, cmd, guards in cache_cmds:
+        if any_process_running(guards):
+            print(f"Skipped {' '.join(cmd)}: {tool} started running")
+            skipped += 1
             continue
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            failed.append(f"{' '.join(cmd)}: timed out after 120s")
+            continue
+        except OSError as error:
+            failed.append(f"{' '.join(cmd)}: {error.strerror or error}")
+            continue
         if proc.returncode != 0:
             failed.append(f"{' '.join(cmd)}: {proc.stderr.strip() or f'exit {proc.returncode}'}")
     note = f" ({skipped} skipped)" if skipped else ""
@@ -1962,6 +2166,8 @@ def parse(argv: List[str]) -> argparse.Namespace:
     browser_actions.add_parser("stop", help="stop the persistent agent browser (keeps signed-in profile)")
     browser_actions.add_parser("status", help="show whether CDP is answering and open tab count")
     browser_actions.add_parser("url", help="print http://127.0.0.1:9222 when running (exit 1 if stopped)")
+    browser_actions.add_parser("tabs", help="list open page tabs (id, title, url)")
+    browser_actions.add_parser("reset", help="close extra page tabs and keep one clean about:blank tab (keeps logins)")
     sub.set_defaults(run=browser_command)
 
     sub = verbs.add_parser("clean", help="find and remove abandoned /tmp scratch and stale git locks",

@@ -705,7 +705,64 @@ class DesktopMcpTests(unittest.TestCase):
             os.remove(f"{tmp}/ctl.sock")
             serve_one_request({"n": 1, "display": ":101"})
             self.assertEqual(server.daemon({"op": "create"}), {"n": 1, "display": ":101"})
+            self.assertIsNone(server.space["conn"].gettimeout())
             server.drop()
+
+    def test_daemon_times_out_without_double_creating_and_owned_stays_nonblocking(self):
+        server = load_server()
+        server.DAEMON_TIMEOUT = 0.2
+        with tempfile.TemporaryDirectory() as tmp:
+            server.SPACES = tmp
+            # Silent socket: daemon() must time out cleanly, drop connection, and NOT retry create.
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(f"{tmp}/ctl.sock")
+            listener.listen()
+            accepted = []
+            release = threading.Event()
+
+            def stall():
+                with listener:
+                    conn, _ = listener.accept()
+                    accepted.append(conn)
+                    release.wait(5)
+                    conn.close()
+
+            worker = threading.Thread(target=stall, daemon=True)
+            worker.start()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "did not reply within"):
+                    server.daemon({"op": "create"})
+                self.assertEqual(len(accepted), 1)
+                self.assertEqual(server.space, {})
+            finally:
+                release.set()
+                worker.join(5)
+                os.remove(f"{tmp}/ctl.sock")
+
+            # Live socket: after a reply, conn timeout is cleared so owned() returns immediately.
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(f"{tmp}/ctl.sock")
+            listener.listen()
+            hold = threading.Event()
+
+            def reply_and_hold():
+                with listener, listener.accept()[0] as conn, conn.makefile() as requests:
+                    requests.readline()
+                    conn.sendall(b'{"n": 1, "display": ":101"}\n')
+                    hold.wait(5)
+
+            worker = threading.Thread(target=reply_and_hold, daemon=True)
+            worker.start()
+            try:
+                self.assertEqual(server.daemon({"op": "create"}), {"n": 1, "display": ":101"})
+                self.assertIsNone(server.space["conn"].gettimeout())
+                t0 = server.time.monotonic()
+                self.assertTrue(server.owned())
+                self.assertLess(server.time.monotonic() - t0, 0.15)
+            finally:
+                hold.set()
+                server.drop()
+                worker.join(5)
 
     @unittest.skipUnless(sys.platform == "linux", "needs /proc")
     def test_apps_still_open_after_the_session_folder_is_removed(self):

@@ -1089,16 +1089,85 @@ class UpdateTests(CommandTests):
             code, _ = self.run_command("run", "logs", "web", "-n", "0")
             self.assertEqual(code, 1)
 
-            # Stop by name and --all both call systemctl --user stop + reset-failed.
+            # Stop by name and --all both call systemctl --user stop + reset-failed and remove stale metadata.
+            self.assertTrue((runs / "web.json").exists())
             ctl_log.write_text("")
             code, out = self.run_command("run", "stop", "web")
             self.assertEqual(code, 0, out)
             self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
             self.assertIn("--user reset-failed t3os-run-web.service", ctl_log.read_text())
+            self.assertFalse((runs / "web.json").exists())
+            (runs / "web.json").write_text('{"name":"web"}\n')
             ctl_log.write_text("")
             code, out = self.run_command("run", "stop", "--all")
             self.assertEqual(code, 0, out)
             self.assertIn("--user stop t3os-run-web.service", ctl_log.read_text())
+            self.assertFalse((runs / "web.json").exists())
+
+    def test_run_start_detects_fast_crash_activating_duplicate_and_clean_exit(self):
+        runs = self.tmp / "runs-w5"
+        fake = self.tmp / "runbin-w5"
+        fake.mkdir()
+        (fake / "systemd-run").write_text("#!/bin/sh\nexit 0\n")
+        (fake / "systemd-run").chmod(0o755)
+        (fake / "systemctl").write_text(
+            '#!/bin/sh\n'
+            'case "$2" in\n'
+            '  is-active)\n'
+            '    if [ -n "${LIVE_STATE:-}" ]; then echo "$LIVE_STATE"; exit 3; fi\n'
+            '    exit 3 ;;\n'
+            '  show)\n'
+            '    printf "ActiveState=%s\\nResult=%s\\nExecMainStatus=%s\\n" "$SHOW_ACTIVE" "$SHOW_RESULT" "$SHOW_EXIT" ;;\n'
+            '  stop) [ "${STOP_FAIL:-0}" = 1 ] && { echo "stop failed" >&2; exit 1; } || exit 0 ;;\n'
+            '  reset-failed) exit 0 ;;\n'
+            'esac\n'
+        )
+        (fake / "systemctl").chmod(0o755)
+        (fake / "journalctl").write_text('#!/bin/sh\nprintf "Error: listen EADDRINUSE :::3000\\n"\n')
+        (fake / "journalctl").chmod(0o755)
+        env = {
+            "PATH": f"{fake}:{os.environ['PATH']}",
+            "SHOW_ACTIVE": "failed",
+            "SHOW_RESULT": "exit-code",
+            "SHOW_EXIT": "42",
+        }
+        with mock.patch.object(t3os, "RUNS", runs), \
+                mock.patch.object(t3os, "RUN_START_SETTLE_S", 0), \
+                mock.patch.dict(os.environ, env):
+            # Immediate crash surfaces exit status + journal lines and keeps metadata for inspection.
+            code, out = self.run_command("run", "start", "--name", "api", "--", "node", "server.js")
+            self.assertEqual(code, 1, out)
+            self.assertIn("failed immediately (exit-code, exit 42)", out)
+            self.assertIn("EADDRINUSE", out)
+            self.assertTrue((runs / "api.json").exists())
+
+            # Failed stop keeps metadata; successful stop removes it.
+            os.environ["STOP_FAIL"] = "1"
+            code, out = self.run_command("run", "stop", "api")
+            self.assertEqual(code, 1, out)
+            self.assertTrue((runs / "api.json").exists())
+            os.environ["STOP_FAIL"] = "0"
+            code, out = self.run_command("run", "stop", "api")
+            self.assertEqual(code, 0, out)
+            self.assertFalse((runs / "api.json").exists())
+
+            # Clean fast exit (inactive + success + 0) succeeds cleanly without false failure.
+            os.environ["SHOW_ACTIVE"] = "inactive"
+            os.environ["SHOW_RESULT"] = "success"
+            os.environ["SHOW_EXIT"] = "0"
+            code, out = self.run_command("run", "start", "--name", "oneshot", "--", "true")
+            self.assertEqual(code, 0, out)
+            self.assertIn("Started oneshot", out)
+            self.assertIn("exited with status 0", out)
+
+            # Activating duplicate is blocked without --replace, and replaced with --replace.
+            os.environ["LIVE_STATE"] = "activating"
+            os.environ["SHOW_ACTIVE"] = "active"
+            code, out = self.run_command("run", "start", "--name", "oneshot", "--", "sleep", "10")
+            self.assertEqual(code, 1, out)
+            self.assertIn("already running", out)
+            code, out = self.run_command("run", "start", "--name", "oneshot", "--replace", "--", "sleep", "10")
+            self.assertEqual(code, 0, out)
 
     def test_clean_dry_run_and_apply_preserve_active_and_chat_data(self):
         short_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="t3c-")
@@ -1261,15 +1330,69 @@ class UpdateTests(CommandTests):
                 self.assertTrue(race_lock.exists())
                 self.assertTrue(race_pack.exists())
 
-            # Any_process_running detects npm install and node npm-cli.js invocations (while ignoring our own PID).
-            for ps_out, expected in (
-                ("999999 npm install\n", True),
-                ("999999 node /usr/lib/node_modules/npm/bin/npm-cli.js install\n", True),
-                ("999999 /usr/bin/env npx vite\n", True),
-                (f"{os.getpid()} npm install\n999999 python3 app.py\n", False),
+            # Any_process_running detects direct, runner, env, python -m, and Vite+ vp invocations.
+            for names, ps_out, expected in (
+                (("npm", "npx", "vp"), "999999 npm install\n", True),
+                (("npm", "npx", "vp"), "999999 node /usr/lib/node_modules/npm/bin/npm-cli.js install\n", True),
+                (("npm", "npx", "vp"), "999999 /usr/bin/env FOO=1 npx vite\n", True),
+                (("npm", "npx", "vp"), "999999 /home/octocat/.local/share/vite-plus/current/bin/vp install\n", True),
+                (("pnpm", "pnpx", "pn", "pnx", "vp"), "999999 corepack pnpm install\n", True),
+                (("pnpm", "pnpx", "pn", "pnx", "vp"), "999999 node -r /tmp/p.cjs /opt/pnpm.cjs add x\n", True),
+                (("uv", "uvx"), "999999 /home/octocat/.local/bin/uv sync\n", True),
+                (("uv", "uvx"), "999999 /usr/bin/env -u DEBUG python3.14 -m uv pip install foo\n", True),
+                (("uv", "uvx"), "999999 python3 -muv.cli sync\n", True),
+                (("uv", "uvx"), "999999 python3 -c 'import uv'\n", False),
+                (("npm", "npx", "vp"), f"{os.getpid()} npm install\n999999 python3 app.py\n", False),
             ):
                 with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
-                    self.assertEqual(t3os.any_process_running(("npm", "npx")), expected, ps_out)
+                    self.assertEqual(t3os.any_process_running(names), expected, (names, ps_out))
+
+    def test_clean_caches_guards_uv_pnpm_npm_and_handles_timeouts(self):
+        tmp_dir = self.tmp / "empty-tmp-caches"
+        tmp_dir.mkdir()
+        home = self.tmp / "home-caches"
+        home.mkdir()
+        with mock.patch.dict(os.environ, {"T3CODE_HOME": str(home / ".t3")}), \
+                mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
+                mock.patch.object(t3os.Path, "home", return_value=home), \
+                mock.patch.object(t3os, "open_user_paths", return_value=[]), \
+                mock.patch.object(t3os, "git_is_running", return_value=False), \
+                mock.patch.object(t3os.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}" if n in ("uv", "pnpm", "npm") else None):
+            # Active uv and vp skip uv, pnpm, and npm cleanly on dry-run.
+            with mock.patch.object(t3os, "any_process_running", side_effect=lambda names: "uv" in names or "vp" in names):
+                code, out = self.run_command("clean", "--caches")
+                self.assertEqual(code, 0, out)
+                self.assertIn("Nothing to clean.", out)
+
+            # TOCTOU: uv/pnpm become busy between scan and execution -> skipped cleanly; npm timeout becomes Stop (not crash).
+            calls = []
+            scan_state = {"after_scan": False}
+
+            def fake_running(names):
+                if not scan_state["after_scan"]:
+                    return False
+                return "uv" in names or "pnpm" in names
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                raise subprocess.TimeoutExpired(cmd, 120)
+
+            real_print = print
+
+            def mark_after_scan(*args, **kwargs):
+                if any("cache-prune" in str(a) for a in args):
+                    scan_state["after_scan"] = True
+                return real_print(*args, **kwargs)
+
+            with mock.patch.object(t3os, "any_process_running", side_effect=fake_running), \
+                    mock.patch.object(t3os.subprocess, "run", side_effect=fake_run), \
+                    mock.patch("builtins.print", side_effect=mark_after_scan):
+                code, out = self.run_command("clean", "--caches", "--apply")
+            self.assertEqual(code, 1, out)
+            self.assertIn("Skipped uv cache prune: uv started running", out)
+            self.assertIn("Skipped pnpm store prune: pnpm started running", out)
+            self.assertIn("timed out after 120s", out)
+            self.assertEqual(calls, [["npm", "cache", "clean", "--force"]])
 
     def test_clean_resolves_singleton_socket_symlinks_and_shorter_dead_browser_age(self):
         short_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="t3w4-")
@@ -1603,6 +1726,126 @@ class UpdateTests(CommandTests):
             code, out = self.run_command("browser", "start")
             self.assertEqual(code, 1)
             self.assertIn("Timed out", out)
+
+    def test_browser_tabs_and_reset_fail_closed_and_preserve_clean_tab(self):
+        state = {
+            "tabs": [
+                {"id": "TAB-1", "type": "page", "title": "Line1\n\x1b[31mRed\x1b[0m\tTitle", "url": "https://example.com/a"},
+                {"id": "TAB/2?x", "type": "page", "title": "Second", "url": "https://example.com/b"},
+                {"id": "UI-1", "type": "browser_ui", "title": "Omnibox", "url": "chrome://omnibox"},
+            ],
+            "fail_new": False,
+            "closed_paths": [],
+            "large": False,
+        }
+
+        class TabCdpHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/json/list":
+                    if state["large"]:
+                        body = json.dumps([
+                            {"id": f"T{i}", "type": "page", "title": "x" * 200, "url": f"https://example.com/{i}"}
+                            for i in range(400)
+                        ]).encode()
+                    else:
+                        body = json.dumps(state["tabs"]).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path.startswith("/json/close/"):
+                    state["closed_paths"].append(self.path)
+                    raw_id = self.path[len("/json/close/"):]
+                    from urllib.parse import unquote
+                    tid = unquote(raw_id)
+                    before = len(state["tabs"])
+                    state["tabs"] = [t for t in state["tabs"] if t["id"] != tid]
+                    if len(state["tabs"]) < before:
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b"Target is closing")
+                    else:
+                        self.send_response(500)
+                        self.end_headers()
+                        self.wfile.write(b"No such target id")
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_PUT(self):
+                if self.path == "/json/new?about:blank":
+                    if state["fail_new"]:
+                        self.send_response(500)
+                        self.end_headers()
+                        return
+                    new_tab = {"id": "NEW-BLANK", "type": "page", "title": "about:blank", "url": "about:blank"}
+                    state["tabs"].append(new_tab)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(new_tab).encode())
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TabCdpHandler)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        with mock.patch.object(t3os, "BROWSER_CDP_URL", f"http://127.0.0.1:{port}"):
+            # Foreign / unverified owner fails closed for both tabs and reset.
+            with mock.patch.object(t3os, "browser_service_owns_cdp", return_value=(False, "held by another process")):
+                for action in ("tabs", "reset"):
+                    code, out = self.run_command("browser", action)
+                    self.assertEqual(code, 1, (action, out))
+                    self.assertIn("another process", out)
+
+            with mock.patch.object(t3os, "browser_service_owns_cdp", return_value=(True, "")):
+                # tabs lists page targets only and strips ANSI escapes / newlines / tabs from titles.
+                code, out = self.run_command("browser", "tabs")
+                self.assertEqual(code, 0, out)
+                lines = out.strip().splitlines()
+                self.assertEqual(len(lines), 2, lines)
+                self.assertIn("TAB-1\tLine1 Red Title\thttps://example.com/a", lines[0])
+                self.assertNotIn("\x1b", out)
+                self.assertNotIn("Omnibox", out)
+
+                # If opening the replacement about:blank tab fails, existing tabs are untouched.
+                state["fail_new"] = True
+                code, out = self.run_command("browser", "reset")
+                self.assertEqual(code, 1, out)
+                self.assertIn("left untouched", out)
+                self.assertEqual(state["closed_paths"], [])
+                state["fail_new"] = False
+
+                # Normal reset opens about:blank first, URL-encodes target IDs, closes old pages, keeps browser_ui.
+                code, out = self.run_command("browser", "reset")
+                self.assertEqual(code, 0, out)
+                self.assertIn("closed 2 tab(s)", out)
+                self.assertIn("/json/close/TAB%2F2%3Fx", state["closed_paths"])
+                self.assertEqual([t["id"] for t in state["tabs"]], ["UI-1", "NEW-BLANK"])
+
+                # Second reset is a clean no-op without spawning another tab.
+                state["closed_paths"].clear()
+                code, out = self.run_command("browser", "reset")
+                self.assertEqual(code, 0, out)
+                self.assertIn("already clean", out)
+                self.assertEqual(state["closed_paths"], [])
+
+                # Large >64 KiB /json/list still parses cleanly up to CDP_MAX_BYTES, and fails closed above it.
+                state["large"] = True
+                code, out = self.run_command("browser", "tabs")
+                self.assertEqual(code, 0, out)
+                self.assertEqual(len(out.strip().splitlines()), 400)
+                with mock.patch.object(t3os, "CDP_MAX_BYTES", 1024):
+                    code, out = self.run_command("browser", "tabs")
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("exceeded", out)
 
 
 class DoctorTests(unittest.TestCase):

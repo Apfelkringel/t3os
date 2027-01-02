@@ -166,6 +166,47 @@ class DesktopTests(unittest.TestCase):
             labels = [i.get("label") for i in ET.fromstring(out.getvalue()).iter("item")]
         self.assertEqual(labels, ["None right now", "Browser", "Terminal"])
 
+    @unittest.skipIf(sys.version_info < (3, 10), "t3os-space runs only on the box, which has Python 3.14")
+    def test_live_and_menu_time_out_cleanly_when_daemon_stalls(self):
+        space = load_space()
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = f"{tmp}/ctl.sock"
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(sock_path)
+            listener.listen()
+            release = threading.Event()
+
+            def stall():
+                with listener:
+                    conn, _ = listener.accept()
+                    release.wait(5)
+                    conn.close()
+
+            worker = threading.Thread(target=stall, daemon=True)
+            worker.start()
+            orig_connect = space.connect
+            try:
+                with mock.patch.object(space, "DIR", tmp), \
+                        mock.patch.object(space, "SOCK", sock_path), \
+                        mock.patch.object(space, "connect", side_effect=lambda timeout=None: orig_connect(timeout=0.15)), \
+                        io.StringIO() as out, redirect_stdout(out), \
+                        mock.patch.object(sys, "argv", ["t3os-space", "menu"]):
+                    space.main()
+                    labels = [i.get("label") for i in ET.fromstring(out.getvalue()).iter("item")]
+                self.assertEqual(labels, ["None right now", "Browser", "Terminal"])
+            finally:
+                release.set()
+                worker.join(5)
+
+            # EOF from daemon raises ConnectionError rather than JSONDecodeError.
+            a, b = socket.socketpair()
+            b.close()
+            try:
+                with self.assertRaises(ConnectionError):
+                    space.request(a, {"op": "list"})
+            finally:
+                a.close()
+
     def test_chrome_fills_the_screen_unless_the_caller_sets_a_size(self):
         script = (ROOT / "usr/local/bin/google-chrome").read_text().replace("exec /usr/bin/google-chrome-stable", "echo")
         def run(*args, display=":101"):
