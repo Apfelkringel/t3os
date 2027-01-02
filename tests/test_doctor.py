@@ -507,6 +507,53 @@ class VncTests(unittest.TestCase):
         for bad in ("0.0.0.0", "::", "192.0.2.5", "not-an-ip"):
             self.assertFalse(doctor.loopback_host(bad), bad)
 
+    def test_probe_starts_early_network_checks_before_box_init_finishes(self):
+        import threading
+
+        early_started = threading.Event()
+        allow_box_finish = threading.Event()
+
+        def fake_clock(_box):
+            early_started.set()
+            allow_box_finish.wait(timeout=2)
+            return (doctor.OK, "+0.0s")
+
+        def fake_version(_box):
+            raise RuntimeError("boom")
+
+        def fake_regular(_box):
+            return (doctor.OK, "regular")
+
+        class SlowBox:
+            def __init__(self, plain=None):
+                self.saw_early = early_started.wait(timeout=2)
+                allow_box_finish.set()
+                self.system = "Linux"
+                self.linux = True
+                self.user = mock.Mock(pw_name="agent")
+
+        created_boxes = []
+
+        def make_box(plain=None):
+            b = SlowBox(plain=plain)
+            created_boxes.append(b)
+            return b
+
+        checks = [
+            ("boot", "clock", fake_clock),
+            ("manifest", "version", fake_version),
+            ("boot", "regular", fake_regular),
+        ]
+        with mock.patch.object(doctor, "CHECKS", checks), \
+                mock.patch.object(doctor, "Box", side_effect=make_box), \
+                mock.patch.object(doctor, "MANIFEST", Path("/nonexistent-manifest")):
+            result = doctor.probe(plain={})
+        self.assertTrue(created_boxes[0].saw_early)
+        self.assertEqual(result["checks"]["boot.clock"], {"status": doctor.OK, "detail": "+0.0s"})
+        self.assertEqual(result["checks"]["manifest.version"]["status"], doctor.FAIL)
+        self.assertIn("check crashed", result["checks"]["manifest.version"]["detail"])
+        self.assertEqual(result["checks"]["boot.regular"], {"status": doctor.OK, "detail": "regular"})
+
 
 class OomTests(unittest.TestCase):
     def test_oomd_query_failure_warns_but_an_empty_journal_is_ok(self):

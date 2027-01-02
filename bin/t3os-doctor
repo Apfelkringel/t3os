@@ -2350,15 +2350,41 @@ SLOW_CHECKS = frozenset({
     ("boot", "clock"),
     ("limits", "tmp"),
 })
+EARLY_CHECKS = frozenset({
+    ("boot", "clock"),
+    ("manifest", "version"),
+})
 
 
 def probe(plain: Optional[Dict[str, str]] = None) -> dict:
+    early_items = [item for item in CHECKS if (item[0], item[1]) in EARLY_CHECKS]
+    early_results: Dict[str, Tuple[bool, object]] = {}
+    early_threads = []
+    if early_items:
+        import threading
+        early_box = type("_EarlyBox", (), {"linux": platform.system() == "Linux"})()
+
+        def run_early(key: str, fn: Callable) -> None:
+            try:
+                early_results[key] = (True, fn(early_box))
+            except Exception as err:
+                early_results[key] = (False, err)
+
+        for g, n, fn in early_items:
+            t = threading.Thread(target=run_early, args=(f"{g}.{n}", fn), daemon=True)
+            t.start()
+            early_threads.append(t)
+
     box = Box(plain=plain)
     results: Dict[str, Result] = {}
     workers = min(16, max(8, (os.cpu_count() or 4) * 2))
-    ordered = sorted(CHECKS, key=lambda item: (item[0], item[1]) not in SLOW_CHECKS)
+    remaining = [item for item in CHECKS if (item[0], item[1]) not in EARLY_CHECKS]
+    ordered = sorted(remaining, key=lambda item: (item[0], item[1]) not in SLOW_CHECKS)
     outcomes = run_parallel(ordered, lambda item: item[2](box), workers, catch=True)
-    by_key = {f"{g}.{n}": out for (g, n, _), out in zip(ordered, outcomes)}
+    for t in early_threads:
+        t.join()
+    by_key = dict(early_results)
+    by_key.update({f"{g}.{n}": out for (g, n, _), out in zip(ordered, outcomes)})
     for g, n, _ in CHECKS:
         key = f"{g}.{n}"
         ok, val = by_key[key]

@@ -992,6 +992,83 @@ class DesktopMcpTests(unittest.TestCase):
                 self.assertIsNone(server.app_windows(":99"))
                 xp.assert_called_once()
 
+    def test_x11_mouse_move_uses_xtest_and_falls_back_when_absent(self):
+        import struct
+        server = load_server()
+        server.SHARED_DISPLAY = ":99"
+
+        def build_setup(w, h):
+            vendor = b"TestX11!"
+            fmt = struct.pack("<BBBxxxxx", 24, 32, 32)
+            vis = struct.pack("<IBBHIIIxxxx", 0x21, 4, 8, 256, 0xFF0000, 0x00FF00, 0x0000FF)
+            depth = struct.pack("<BxHxxxx", 24, 1) + vis
+            scr = (struct.pack("<IIIIIHH", 0x100, 0, 0, 0, 0, w, h)
+                   + b"\x00" * 8
+                   + struct.pack("<IBBBB", 0x21, 0, 0, 24, 1)
+                   + depth)
+            body = struct.pack("<IIIIHHBBBBBBBBxxxx", 0, 0, 0, 0, len(vendor), 0, 1, 1, 0, 0, 32, 32, 8, 255) + vendor + fmt + scr
+            return struct.pack("<BBHHH", 1, 0, 11, 0, len(body) // 4) + body
+
+        def recv_exact(conn, n):
+            buf = b""
+            while len(buf) < n:
+                chunk = conn.recv(n - len(buf))
+                if not chunk:
+                    return b""
+                buf += chunk
+            return buf
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="t3x11m-") as tmp:
+            sock_path = os.path.join(tmp, "X99")
+            setup_blob = build_setup(1440, 900)
+            captured = []
+
+            def serve(present, major=132):
+                if os.path.exists(sock_path):
+                    os.unlink(sock_path)
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(sock_path)
+                srv.listen(1)
+
+                def worker():
+                    try:
+                        conn, _ = srv.accept()
+                        with conn:
+                            conn.recv(1024)
+                            conn.sendall(setup_blob)
+                            qext = recv_exact(conn, 16)
+                            self.assertEqual(qext[0], 98)
+                            self.assertEqual(qext[8:13], b"XTEST")
+                            conn.sendall(struct.pack("<BBHIBBB", 1, 0, 1, 0, present, major, 0) + b"\x00" * 21)
+                            if present:
+                                fake = recv_exact(conn, 36)
+                                sync = recv_exact(conn, 4)
+                                captured.append((fake, sync))
+                                conn.sendall(struct.pack("<BBHII", 1, 1, 1, 0, 0x100) + b"\x00" * 20)
+                    finally:
+                        srv.close()
+
+                t = threading.Thread(target=worker, daemon=True)
+                t.start()
+                return t
+
+            with mock.patch.object(server, "X11_UNIX_DIR", tmp), \
+                    mock.patch.dict(os.environ, {"XAUTHORITY": os.path.join(tmp, "none")}), \
+                    mock.patch.object(subprocess, "run") as sub:
+                t = serve(1, 132)
+                self.assertEqual(server.run("xdotool", "mousemove", "120", "340"), b"")
+                t.join(timeout=5)
+                sub.assert_not_called()
+                fake, sync = captured[-1]
+                self.assertEqual(struct.unpack("<BBHBB2xII8xhh7xB", fake), (132, 2, 9, 6, 0, 0, 0x100, 120, 340, 0))
+                self.assertEqual(sync[0], 43)
+
+                sub.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+                t2 = serve(0)
+                self.assertEqual(server.run("xdotool", "mousemove", "120", "340"), b"")
+                t2.join(timeout=5)
+                sub.assert_called_once()
+
     def test_one_non_utf8_title_does_not_hide_the_other_windows(self):
         server = load_server()
         server.SHARED_DISPLAY = ":101"

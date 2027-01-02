@@ -189,6 +189,9 @@ even if older release notes say to look in `managed_config.toml`.
 - **Direct X11 window listing, lighter `t3os doctor` startup, and faster `t3os clean` / `t3os browser`.**
   Install `usr/local/lib/t3os/desktop_mcp.py`, `usr/local/bin/t3os-doctor`, and `usr/local/bin/t3os`.
   No service restart is required; new MCP sessions and CLI invocations use the faster paths immediately.
+- **Bytecode-cached `t3os` launcher, early network checks in `t3os doctor`, and direct XTEST mouse move.**
+  Install `usr/local/bin/t3os`, `usr/local/lib/t3os/cli.py`, `usr/local/bin/t3os-doctor`, and
+  `usr/local/lib/t3os/desktop_mcp.py`. No service restart is required.
 
 **Never do these:**
 
