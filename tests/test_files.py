@@ -550,6 +550,12 @@ class FileTests(unittest.TestCase):
 
         sysctl_cfg = (ROOT / "etc/sysctl.d/90-t3os.conf").read_text()
         self.assertRegex(sysctl_cfg, r"(?m)^vm\.page-cluster\s*=\s*0$")
+        self.assertRegex(sysctl_cfg, r"(?m)^net\.core\.default_qdisc\s*=\s*fq$")
+        self.assertRegex(sysctl_cfg, r"(?m)^net\.ipv4\.tcp_congestion_control\s*=\s*bbr$")
+
+        bbr_modules = (ROOT / "etc/modules-load.d/90-t3os-bbr.conf").read_text()
+        self.assertRegex(bbr_modules, r"(?m)^sch_fq$")
+        self.assertRegex(bbr_modules, r"(?m)^tcp_bbr$")
 
         agents_md = (ROOT / "etc/t3os/AGENTS.md").read_text()
         self.assertIn('channel: "chrome"', agents_md)

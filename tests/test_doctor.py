@@ -640,6 +640,35 @@ class DiskMountTests(unittest.TestCase):
                 status, detail = doctor.limits_tmp(box)
                 self.assertEqual(status, doctor.WARN)
                 self.assertIn("timed out", detail)
+            with mock.patch.object(doctor, "TMP_WARN_ENTRIES", 2):
+                real_scandir = doctor.os.scandir
+                stat_calls = []
+
+                class CountingEntry:
+                    def __init__(self, inner):
+                        self._inner = inner
+                        self.name = inner.name
+                        self.path = inner.path
+
+                    def stat(self, *args, **kwargs):
+                        stat_calls.append(self.name)
+                        return self._inner.stat(*args, **kwargs)
+
+                class CountingScandir:
+                    def __init__(self, path):
+                        self._cm = real_scandir(path)
+
+                    def __enter__(self):
+                        return (CountingEntry(e) for e in self._cm.__enter__())
+
+                    def __exit__(self, *args):
+                        return self._cm.__exit__(*args)
+
+                with mock.patch.object(doctor.os, "scandir", CountingScandir):
+                    entries, cleanable, total, hit_limit, timed_out = doctor.tmp_usage(root)
+                self.assertGreaterEqual(entries, 2)
+                self.assertEqual((cleanable, total, hit_limit, timed_out), (1, 0, False, False))
+                self.assertEqual(stat_calls, [])
         for sample in ("pymp-abc", "miniflare-123", "tsx-1000", "v8-compile-cache-1000", "t3os-npm-cache-99"):
             self.assertTrue(doctor.is_cleanable_tmp_entry(sample), sample)
 
