@@ -819,6 +819,29 @@ class ScreenControlTests(unittest.TestCase):
                 run_mock.assert_called_once()
         env = doctor.shell_env([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'noise\\x00T3ENV\\x00A=1\\x00B=2=3\\x00')"])
         self.assertEqual(env, {"A": "1", "B": "2=3"})
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "json.py").write_text("raise RuntimeError('shadowed')\n")
+            prev = os.getcwd()
+            seen_cwd = []
+
+            def fake_probe(plain=None):
+                seen_cwd.append(os.getcwd())
+                rc, _, _ = doctor.run([sys.executable, "-c", "import json"])
+                self.assertEqual(rc, 0)
+                return {"hostname": "box", "os": "Linux 6", "user": "u", "checks": {"boot.ok": {"status": doctor.OK, "detail": ""}}}
+
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(doctor.platform, "system", return_value="Linux"), \
+                        mock.patch.object(doctor, "local_plain_env", return_value={"PATH": "/usr/bin:/bin"}), \
+                        mock.patch.object(doctor, "probe", side_effect=fake_probe), \
+                        mock.patch.object(doctor.sys, "argv", ["t3os-doctor", "--json"]), \
+                        mock.patch("builtins.print"):
+                    self.assertEqual(doctor.main(), 0)
+                self.assertEqual(os.path.realpath(os.getcwd()), os.path.realpath(tmp))
+            finally:
+                os.chdir(prev)
+            self.assertEqual(seen_cwd, ["/"])
 
     def test_t3os_needs_the_commands_the_desktop_server_runs(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "MANIFEST", Path(tmp, "AGENTS.md")):

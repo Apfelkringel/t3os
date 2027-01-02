@@ -1576,7 +1576,13 @@ def connect_tunnel_live(t3_dir: Path) -> bool:
     tun_pid = tunnel.get("pid")
     if not (isinstance(tun_pid, int) and not isinstance(tun_pid, bool) and tun_pid > 0):
         return False
-    return Path(f"/proc/{srv_pid}").is_dir() and Path(f"/proc/{tun_pid}").is_dir()
+    uid = os.getuid()
+    try:
+        srv_st = Path(f"/proc/{srv_pid}").stat()
+        tun_st = Path(f"/proc/{tun_pid}").stat()
+    except OSError:
+        return False
+    return srv_st.st_uid == uid and tun_st.st_uid == uid
 
 
 @check("jobs", "t3-connect-log", linux_only=True)
@@ -2429,24 +2435,32 @@ def main() -> int:
         print("T3RESULT " + json.dumps(probe()), flush=True)
         return 0
     targets = raw_hosts or ["local"]
-    source: Optional[str] = None
+    script_path = Path(__file__).resolve()
+    in_process_local = "local" in targets and platform.system() == "Linux"
+    source = None if (len(targets) == 1 and in_process_local) else script_path.read_text()
 
     def check_one(target: str) -> dict:
-        if target == "local" and platform.system() == "Linux":
+        if target == "local" and in_process_local:
             plain = local_plain_env()
             if plain is not None:
                 return {**probe(plain=plain), "name": "local"}
-        nonlocal source
-        if source is None:
-            source = Path(__file__).read_text()
-        return check_host(target, source)
+        return check_host(target, source if source is not None else script_path.read_text())
 
-    if len(targets) == 1:
-        hosts = [check_one(targets[0])]
-    else:
-        source = Path(__file__).read_text()
-        with ThreadPoolExecutor(len(targets)) as pool:
-            hosts = list(pool.map(check_one, targets))
+    old_cwd: Optional[str] = None
+    if in_process_local:
+        with contextlib.suppress(OSError):
+            old_cwd = os.getcwd()
+        os.chdir("/")
+    try:
+        if len(targets) == 1:
+            hosts = [check_one(targets[0])]
+        else:
+            with ThreadPoolExecutor(len(targets)) as pool:
+                hosts = list(pool.map(check_one, targets))
+    finally:
+        if old_cwd is not None:
+            with contextlib.suppress(OSError):
+                os.chdir(old_cwd)
     if share:
         print(json.dumps([mask(h, n) for n, h in enumerate(hosts, 1)], indent=2))
     elif as_json:
