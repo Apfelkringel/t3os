@@ -177,6 +177,10 @@ even if older release notes say to look in `managed_config.toml`.
   and `sudo t3os-desktop-setup`. Check `t3os doctor` (`boot.tailscale`); if it warns that the
   Tailscale operator does not match the current user, run `sudo tailscale set --operator=$USER`
   so `t3os-spaced` and `t3 pair --tailscale` can manage forwards without root.
+- **Faster desktop screenshots, faster `t3os` and `t3os doctor`, and swap readahead tuning.**
+  Install `usr/local/lib/t3os/desktop_mcp.py`, `usr/local/bin/t3os`, `usr/local/bin/t3os-doctor`,
+  and `etc/sysctl.d/90-t3os.conf`. Apply sysctl live with `sudo sysctl -p /etc/sysctl.d/90-t3os.conf`.
+  New MCP sessions use the direct X11 socket screenshot path automatically.
 
 **Never do these:**
 

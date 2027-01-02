@@ -785,6 +785,40 @@ class ScreenControlTests(unittest.TestCase):
             self.assertEqual(level, doctor.WARN)
             self.assertIn("pip", detail)
 
+    def test_connect_tunnel_fast_path_and_doctor_cli_parser(self):
+        self.assertEqual(doctor.parse_cli([]), (False, False, False, []))
+        self.assertEqual(doctor.parse_cli(["--json", "box1", "box2"]), (True, False, False, ["box1", "box2"]))
+        self.assertEqual(doctor.parse_cli(["--share"]), (False, True, False, []))
+        self.assertEqual(doctor.parse_cli(["--probe"]), (False, False, True, []))
+        self.assertEqual(doctor.parse_cli(["--", "--weird-host"]), (False, False, False, ["--weird-host"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            t3_dir = Path(tmp) / ".t3"
+            (t3_dir / "userdata/logs").mkdir(parents=True)
+            log = t3_dir / "userdata/logs/boot-service.log"
+            log.write_text("T3 Connect is reachable from other devices\n")
+            rt = t3_dir / "userdata/server-runtime.json"
+            rt.write_text(json.dumps({
+                "pid": os.getpid(),
+                "connectTunnel": {"pid": os.getpid(), "hostname": "box.t3.codes", "unreachable": False},
+            }))
+            box = object.__new__(doctor.Box)
+            box.t3 = t3_dir
+            box.env = {}
+            manifest = Path(tmp) / "AGENTS.md"
+            manifest.write_text("# box\n")
+            with mock.patch.object(doctor, "MANIFEST", manifest), \
+                    mock.patch.object(doctor, "connect_tunnel_live", return_value=True), \
+                    mock.patch.object(doctor, "run", side_effect=AssertionError("t3 status should be skipped")):
+                self.assertEqual(doctor.jobs_t3_connect_log(box), (doctor.OK, "last logged T3 Connect state was reachable"))
+            rt.write_text(json.dumps({"pid": os.getpid(), "connectTunnel": None}))
+            self.assertFalse(doctor.connect_tunnel_live(t3_dir))
+            with mock.patch.object(doctor, "MANIFEST", manifest), \
+                    mock.patch.object(doctor, "run", return_value=(0, json.dumps({"connect": {"enabled": False}}), "")) as run_mock:
+                self.assertEqual(doctor.jobs_t3_connect_log(box), (doctor.SKIP, "T3 Connect off"))
+                run_mock.assert_called_once()
+        env = doctor.shell_env([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'noise\\x00T3ENV\\x00A=1\\x00B=2=3\\x00')"])
+        self.assertEqual(env, {"A": "1", "B": "2=3"})
+
     def test_t3os_needs_the_commands_the_desktop_server_runs(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "MANIFEST", Path(tmp, "AGENTS.md")):
             box = object.__new__(doctor.Box)

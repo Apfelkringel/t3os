@@ -2094,21 +2094,35 @@ class UpdateTests(CommandTests):
 
         for argv, attrs in (
             (["update", "--notice"], {"verb": "update", "action": "show", "text": None, "notice": True, "run": t3os.update}),
+            (["update", "start", "a" * 40], {"verb": "update", "action": "start", "text": "a" * 40, "notice": False, "run": t3os.update}),
             (["ports"], {"verb": "ports", "port": None, "free": False, "count": None, "run": t3os.ports_command}),
-            (["ports", "--free"], {"verb": "ports", "port": None, "free": True, "count": None, "run": t3os.ports_command}),
+            (["ports", "3000"], {"verb": "ports", "port": 3000, "free": False, "count": None, "run": t3os.ports_command}),
+            (["ports", "--free", "-n", "3"], {"verb": "ports", "port": None, "free": True, "count": 3, "run": t3os.ports_command}),
+            (["ports", "--free", "-n3"], {"verb": "ports", "port": None, "free": True, "count": 3, "run": t3os.ports_command}),
             (["clean"], {"verb": "clean", "apply": False, "caches": False, "run": t3os.clean}),
-            (["clean", "--apply"], {"verb": "clean", "apply": True, "caches": False, "run": t3os.clean}),
+            (["clean", "--apply", "--caches"], {"verb": "clean", "apply": True, "caches": True, "run": t3os.clean}),
             (["run", "list"], {"verb": "run", "action": "list", "run": t3os.run_command}),
+            (["run", "start", "--name=web", "--replace", "--", "node", "-v"],
+             {"verb": "run", "action": "start", "name": "web", "cwd": None, "replace": True, "command": ["--", "node", "-v"], "run": t3os.run_command}),
+            (["run", "logs", "web", "-n", "25"], {"verb": "run", "action": "logs", "name": "web", "lines": 25, "run": t3os.run_command}),
+            (["run", "stop", "--all"], {"verb": "run", "action": "stop", "name": None, "all": True, "run": t3os.run_command}),
             (["browser", "status"], {"verb": "browser", "action": "status", "run": t3os.browser_command}),
             (["browser", "tabs"], {"verb": "browser", "action": "tabs", "run": t3os.browser_command}),
+            (["feedback", "bug", "--area", "tools", "--expected", "ok", "--actual", "-"],
+             {"verb": "feedback", "action": "bug", "area": "tools", "expected": "ok", "actual": "-", "workaround": "", "run": t3os.feedback}),
             (["info"], {"verb": "info", "run": t3os.info}),
         ):
             parsed = t3os.parse(argv)
+            ref = t3os._build_argparse(t3os._cli_commands(), argv[0]).parse_args(argv)
+            self.assertEqual(vars(parsed), vars(ref), argv)
             for k, v in attrs.items():
                 self.assertEqual(getattr(parsed, k), v, (argv, k))
         with self.assertRaises(SystemExit) as bad, contextlib.redirect_stderr(io.StringIO()):
             t3os.parse(["update", "done", "--notice"])
         self.assertEqual(bad.exception.code, 2)
+        self.assertEqual(t3os._decode_chunked(b"4\r\nWiki\r\n5;ext=1\r\npedia\r\n0\r\n\r\n", 1024), b"Wikipedia")
+        with self.assertRaises(ValueError):
+            t3os._decode_chunked(b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", 8)
 
 
 class DoctorTests(unittest.TestCase):

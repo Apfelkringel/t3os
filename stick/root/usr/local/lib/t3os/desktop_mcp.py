@@ -26,13 +26,16 @@ import os
 import re
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
 import time
+import zlib
 
 SHARED_DISPLAY = os.environ.get("T3OS_DISPLAY")
 SPACES = "/tmp/t3os-spaces"
+X11_UNIX_DIR = "/tmp/.X11-unix"
 DAEMON_TIMEOUT = 60  # seconds to wait for a single t3os-spaced reply (create waits up to 10 s for Xvnc)
 BUTTONS = {"left": "1", "middle": "2", "right": "3"}
 SCROLL = {"up": "4", "down": "5", "left": "6", "right": "7"}
@@ -365,17 +368,168 @@ def screen_info() -> str:
                 f"Chrome saves downloads in ~/Downloads/screen-{s['n']}/.")
 
 
+def _x11_auth(dnum: bytes) -> tuple[bytes, bytes]:
+    xauth = os.environ.get("XAUTHORITY") or os.path.expanduser("~/.Xauthority")
+    try:
+        with open(xauth, "rb") as fh:
+            blob = fh.read()
+    except OSError:
+        return b"", b""
+    host = os.uname().nodename.encode()
+    i = 0
+    end = len(blob)
+    while i + 4 <= end:
+        fam, alen = struct.unpack_from(">HH", blob, i)
+        i += 4
+        if i + alen + 2 > end:
+            break
+        addr = blob[i:i + alen]
+        i += alen
+        nlen, = struct.unpack_from(">H", blob, i)
+        i += 2
+        if i + nlen + 2 > end:
+            break
+        num = blob[i:i + nlen]
+        i += nlen
+        mlen, = struct.unpack_from(">H", blob, i)
+        i += 2
+        if i + mlen + 2 > end:
+            break
+        mname = blob[i:i + mlen]
+        i += mlen
+        dlen, = struct.unpack_from(">H", blob, i)
+        i += 2
+        if i + dlen > end:
+            break
+        mdata = blob[i:i + dlen]
+        i += dlen
+        if (fam == 65535 or (fam == 256 and addr == host)) and (num == b"" or num == dnum):
+            return mname, mdata
+    return b"", b""
+
+
+def _png_chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+
+def x11_screenshot(d: str, timeout: float = 30.0) -> bytes | None:
+    """Grab the root window over a local X11 Unix socket and encode PNG (level 1).
+    Returns None for non-local displays, non-32bpp RGB888 visuals, or socket errors
+    so the caller can fall back to ImageMagick `import` without libX11 crash risk."""
+    spec = d[4:] if d.startswith("unix:") else d
+    if not spec.startswith(":"):
+        return None
+    dnum_str, _, scr_str = spec[1:].partition(".")
+    if not dnum_str.isdigit() or (scr_str and not scr_str.isdigit()):
+        return None
+    screen_idx = int(scr_str) if scr_str else 0
+    sock_path = os.path.join(X11_UNIX_DIR, f"X{dnum_str}")
+    auth_name, auth_data = _x11_auth(dnum_str.encode())
+    deadline = time.monotonic() + timeout
+
+    def recv_exact(sock: socket.socket, n: int) -> bytearray:
+        buf = bytearray(n)
+        mv = memoryview(buf)
+        got = 0
+        while got < n:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("X11 screenshot timed out")
+            sock.settimeout(rem)
+            chunk = sock.recv_into(mv[got:])
+            if not chunk:
+                raise EOFError("X11 socket closed")
+            got += chunk
+        return buf
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(sock_path)
+            an = auth_name + b"\x00" * ((-len(auth_name)) & 3)
+            ad = auth_data + b"\x00" * ((-len(auth_data)) & 3)
+            sock.sendall(struct.pack("<BxHHHHxx", ord("l"), 11, 0, len(auth_name), len(auth_data)) + an + ad)
+            status, _, _, _, add_len = struct.unpack("<BBHHH", recv_exact(sock, 8))
+            body = recv_exact(sock, add_len * 4)
+            if status != 1 or len(body) < 32:
+                return None
+            vendor_len = struct.unpack_from("<H", body, 16)[0]
+            num_screens = body[20]
+            num_formats = body[21]
+            if body[22] != 0 or screen_idx >= num_screens:
+                return None
+            off = 32 + ((vendor_len + 3) & ~3)
+            bpp_by_depth = {}
+            for _ in range(num_formats):
+                depth, bpp = body[off], body[off + 1]
+                bpp_by_depth[depth] = bpp
+                off += 8
+            root = w = h = 0
+            masks = None
+            root_depth = 0
+            for idx in range(num_screens):
+                cur_root = struct.unpack_from("<I", body, off)[0]
+                cur_w, cur_h = struct.unpack_from("<HH", body, off + 20)
+                cur_visual = struct.unpack_from("<I", body, off + 32)[0]
+                cur_depth = body[off + 38]
+                ndepths = body[off + 39]
+                voff = off + 40
+                cur_masks = None
+                for _ in range(ndepths):
+                    _, nvis = struct.unpack_from("<BxHxxxx", body, voff)
+                    voff += 8
+                    for _ in range(nvis):
+                        vid, _, _, _, rm, gm, bm = struct.unpack_from("<IBBHIIIxxxx", body, voff)
+                        if vid == cur_visual:
+                            cur_masks = (rm, gm, bm)
+                        voff += 24
+                if idx == screen_idx:
+                    root, w, h, root_depth, masks = cur_root, cur_w, cur_h, cur_depth, cur_masks
+                    break
+                off = voff
+            if bpp_by_depth.get(root_depth) != 32 or masks != (0xFF0000, 0x00FF00, 0x0000FF):
+                return None
+            if not (0 < w <= 16384 and 0 < h <= 16384 and w * h <= 33_554_304):
+                return None
+            sock.sendall(struct.pack("<BBHIhhHHI", 73, 2, 5, root, 0, 0, w, h, 0xFFFFFFFF))
+            rep = recv_exact(sock, 32)
+            if rep[0] != 1:
+                return None
+            reply_bytes = struct.unpack_from("<I", rep, 4)[0] * 4
+            expected = w * h * 4
+            if reply_bytes < expected or reply_bytes > expected + 4096:
+                return None
+            raw = recv_exact(sock, reply_bytes)
+    except (OSError, EOFError, struct.error, ValueError, IndexError):
+        return None
+    if len(raw) > expected:
+        del raw[expected:]
+    row_rgb = w * 3
+    stride = row_rgb + 1
+    rgb = bytearray(w * h * 3)
+    rgb[0::3] = raw[2::4]
+    rgb[1::3] = raw[1::4]
+    rgb[2::3] = raw[0::4]
+    rows = bytearray(stride * h)
+    for y in range(h):
+        o = y * stride + 1
+        rows[o:o + row_rgb] = rgb[y * row_rgb:(y + 1) * row_rgb]
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", zlib.compress(rows, 1)) + _png_chunk(b"IEND", b"")
+
+
 @tool
 def screenshot():
     """Take a screenshot of the full screen (1440x900). Other tools use the
     pixel coordinates of this image. The bar at the bottom names the open
     windows. The one with a pink line gets the keys that you type."""
     s = None if SHARED_DISPLAY else current()
+    d = SHARED_DISPLAY or s["display"]
+    raw = x11_screenshot(d)
     # The default level (7) takes more CPU time than the rest of the screenshot. Level 1 gives the same pixels.
-    image = Image(run("import", "-window", "root", "-define", "png:compression-level=1", "png:-"))
+    image = Image(raw if raw is not None else run("import", "-window", "root", "-define", "png:compression-level=1", "png:-"))
     if s is None:
         return image
-    d = s["display"]
     hint = ""
     try:
         if not app_windows(d, first_only=True):

@@ -548,6 +548,9 @@ class FileTests(unittest.TestCase):
         scope_cfg = (ROOT / "etc/systemd/user/t3code-.scope.d/10-t3os.conf").read_text()
         self.assertRegex(scope_cfg, r"(?m)^TimeoutStopSec=15s$")
 
+        sysctl_cfg = (ROOT / "etc/sysctl.d/90-t3os.conf").read_text()
+        self.assertRegex(sysctl_cfg, r"(?m)^vm\.page-cluster\s*=\s*0$")
+
         agents_md = (ROOT / "etc/t3os/AGENTS.md").read_text()
         self.assertIn('channel: "chrome"', agents_md)
         self.assertIn("--no-remove", agents_md)

@@ -229,20 +229,52 @@ def t3_home(service_env: List[str], home: Path) -> Path:
     return next((Path(var[12:]) for var in service_env if var.startswith("T3CODE_HOME=/")), home / ".t3")
 
 
+def shell_env(cmd: List[str], timeout: int = 15, env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, str]]:
+    """Capture a shell's environment via NUL-delimited `env -0` on Linux."""
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    marker = b"\x00T3ENV\x00"
+    idx = proc.stdout.rfind(marker)
+    if idx < 0:
+        return None
+    payload = proc.stdout[idx + len(marker):].decode("utf-8", errors="surrogateescape")
+    return dict(item.split("=", 1) for item in payload.split("\0") if "=" in item)
+
+
+def local_plain_env() -> Optional[Dict[str, str]]:
+    """What sshd gives a non-interactive command on this Linux box, without spawning a second Python."""
+    user = pwd.getpwuid(os.getuid())
+    path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    cmd = [
+        "/usr/bin/env", "-i",
+        f"HOME={user.pw_dir}", f"USER={user.pw_name}", f"LOGNAME={user.pw_name}",
+        f"SHELL={user.pw_shell}", f"XDG_RUNTIME_DIR=/run/user/{user.pw_uid}",
+        "SSH_CLIENT=127.0.0.1 0 22", f"PATH={path}",
+        user.pw_shell, "-c", r"cd /; printf '\0T3ENV\0'; exec /usr/bin/env -0",
+    ]
+    return shell_env(cmd)
+
+
 class Box:
     """What every check needs to know about the box it runs on."""
 
-    def __init__(self) -> None:
+    def __init__(self, plain: Optional[Dict[str, str]] = None) -> None:
         self.system = platform.system()
         self.linux = self.system == "Linux"
         self.home = Path.home()
         self.user = pwd.getpwuid(os.getuid())
-        self.plain = dict(os.environ)  # what sshd gives a non-interactive command
-        shell = ["bash", "-lc"] if self.linux else ["zsh", "-lic"]
-        code = 'import json,os;print("T3ENV"+json.dumps(dict(os.environ)))'
-        _, out, _ = run(shell + [f"exec '{sys.executable}' -c '{code}'"], timeout=15)
-        found = [line[line.find("T3ENV{") + 5:] for line in out.splitlines() if "T3ENV{" in line]
-        self.env = json.loads(found[-1]) if found else self.plain  # a login shell's env
+        self.plain = dict(os.environ) if plain is None else plain  # what sshd gives a non-interactive command
+        if self.linux:
+            self.env = shell_env(["bash", "-lc", r"printf '\0T3ENV\0'; exec /usr/bin/env -0"], env=self.plain) or self.plain
+        else:
+            code = 'import json,os;print("T3ENV"+json.dumps(dict(os.environ)))'
+            _, out, _ = run(["zsh", "-lic", f"exec '{sys.executable}' -c '{code}'"], timeout=15)
+            found = [line[line.find("T3ENV{") + 5:] for line in out.splitlines() if "T3ENV{" in line]
+            self.env = json.loads(found[-1]) if found else self.plain  # a login shell's env
         self.path = self.env.get("PATH", "")
         _, pid, _ = run(["systemctl", "--user", "show", "t3code.service", "-p", "MainPID", "--value"], env=self.env)
         self.t3_env = read(f"/proc/{pid.strip()}/environ").split("\0") if pid.strip().isdigit() else []
@@ -1527,27 +1559,46 @@ def connect_log_status(log: str) -> Result:
     return WARN, f"last logged T3 Connect state was unreachable{dns}. Check from a second device"
 
 
+def connect_tunnel_live(t3_dir: Path) -> bool:
+    """True when server-runtime.json proves both the T3 server and its Connect tunnel PID are live."""
+    try:
+        rt = json.loads(read(t3_dir / "userdata/server-runtime.json"))
+    except ValueError:
+        return False
+    if not isinstance(rt, dict):
+        return False
+    srv_pid = rt.get("pid")
+    tunnel = rt.get("connectTunnel")
+    if not (isinstance(srv_pid, int) and not isinstance(srv_pid, bool) and srv_pid > 0):
+        return False
+    if not isinstance(tunnel, dict) or not isinstance(tunnel.get("hostname"), str) or not tunnel["hostname"]:
+        return False
+    tun_pid = tunnel.get("pid")
+    if not (isinstance(tun_pid, int) and not isinstance(tun_pid, bool) and tun_pid > 0):
+        return False
+    return Path(f"/proc/{srv_pid}").is_dir() and Path(f"/proc/{tun_pid}").is_dir()
+
+
 @check("jobs", "t3-connect-log", linux_only=True)
 def jobs_t3_connect_log(box: Box) -> Result:
     if not MANIFEST.is_file():
         return SKIP, "no t3os manifest"
-    # 't3 status' only reads setup. 't3 connect status' can trigger recovery.
-    rc, out, _ = run(["t3", "status", "--json"], env={**box.env, "T3CODE_HOME": str(box.t3)})
-    if rc != 0:
-        return WARN, "t3 status --json failed"
-    try:
-        connect = json.loads(out)["connect"]
-        if connect is None or connect["enabled"] is False:
-            return SKIP, "T3 Connect off"
-    except (ValueError, KeyError, TypeError):
-        return WARN, "cannot read T3 Connect settings"
+    if not connect_tunnel_live(box.t3):
+        # 't3 status' only reads setup. 't3 connect status' can trigger recovery.
+        rc, out, _ = run(["t3", "status", "--json"], env={**box.env, "T3CODE_HOME": str(box.t3)})
+        if rc != 0:
+            return WARN, "t3 status --json failed"
+        try:
+            connect = json.loads(out)["connect"]
+            if connect is None or connect["enabled"] is False:
+                return SKIP, "T3 Connect off"
+        except (ValueError, KeyError, TypeError):
+            return WARN, "cannot read T3 Connect settings"
     log = box.t3 / "userdata/logs/boot-service.log"
     try:
         with log.open("rb") as fh:
             fh.seek(0, os.SEEK_END)
-            size = fh.tell()
-            if size > 1_048_576:
-                fh.seek(size - 1_048_576)
+            fh.seek(max(0, fh.tell() - 1_048_576))
             recent = fh.read().decode("utf-8", errors="replace")
     except OSError:
         recent = ""
@@ -1733,47 +1784,57 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, int, bool,
         root_st = root.lstat()
     except OSError:
         return 0, 0, 0, False, False
-    if not stat.S_ISDIR(root_st.st_mode):
+    is_dir = stat.S_ISDIR
+    if not is_dir(root_st.st_mode):
         return 0, 0, 0, False, False
     root_dev = root_st.st_dev
+    monotonic = time.monotonic
     entries = 0
     cleanable = 0
     total = 0
     hit_limit = False
     timed_out = False
-    deadline = time.monotonic() + deadline_s
+    deadline = monotonic() + deadline_s
     stack: List[str] = []
+    deferred: List[str] = []
     with contextlib.suppress(OSError), os.scandir(root) as it:
         for entry in it:
             entries += 1
-            if is_cleanable_tmp_entry(entry.name):
+            name = entry.name
+            if name == "node-compile-cache" or name.startswith(TMP_CLEAN_PREFIXES):
                 cleanable += 1
-            if entries % 512 == 0 and time.monotonic() > deadline:
+            if entries % 512 == 0 and monotonic() > deadline:
                 timed_out = True
                 break
+            if hit_limit:
+                continue
             try:
                 st = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
             if st.st_dev != root_dev:
                 continue
-            if stat.S_ISDIR(st.st_mode):
-                stack.append(entry.path)
+            if is_dir(st.st_mode):
+                if name == "node-compile-cache":
+                    deferred.append(entry.path)
+                else:
+                    stack.append(entry.path)
             else:
                 total += st.st_size
+                if total >= TMP_WARN_BYTES:
+                    hit_limit = True
+    if deferred and not hit_limit:
+        stack = deferred + stack
     seen = 0
-    while stack and not timed_out:
-        if total >= TMP_WARN_BYTES:
-            hit_limit = True
-            break
-        if time.monotonic() > deadline:
+    while stack and not timed_out and not hit_limit:
+        if monotonic() > deadline:
             timed_out = True
             break
         cur = stack.pop()
         with contextlib.suppress(OSError), os.scandir(cur) as it:
             for entry in it:
                 seen += 1
-                if seen % 512 == 0 and time.monotonic() > deadline:
+                if seen % 512 == 0 and monotonic() > deadline:
                     timed_out = True
                     break
                 try:
@@ -1782,15 +1843,13 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, int, bool,
                     continue
                 if st.st_dev != root_dev:
                     continue
-                if stat.S_ISDIR(st.st_mode):
+                if is_dir(st.st_mode):
                     stack.append(entry.path)
                 else:
                     total += st.st_size
                     if total >= TMP_WARN_BYTES:
                         hit_limit = True
                         break
-        if hit_limit or timed_out:
-            break
     return entries, cleanable, total, hit_limit, timed_out
 
 
@@ -2092,8 +2151,8 @@ def limits_git_locks(box: Box) -> Result:
     return OK, ""
 
 
-def probe() -> dict:
-    box = Box()
+def probe(plain: Optional[Dict[str, str]] = None) -> dict:
+    box = Box(plain=plain)
     results: Dict[str, Result] = {}
     workers = min(16, max(8, (os.cpu_count() or 4) * 2))
     with ThreadPoolExecutor(workers) as pool:
@@ -2320,27 +2379,62 @@ def render(hosts: List[dict], color: bool) -> str:
     return "\n".join(lines + ([""] + details if details else []))
 
 
+def parse_cli(argv: List[str]) -> Tuple[bool, bool, bool, List[str]]:
+    """Parse doctor flags without importing argparse on the hot path."""
+    as_json = share = run_probe = False
+    hosts: List[str] = []
+    stop_flags = False
+    for tok in argv:
+        if not stop_flags and tok == "--":
+            stop_flags = True
+            continue
+        if not stop_flags and tok == "--json":
+            as_json = True
+        elif not stop_flags and tok == "--share":
+            share = True
+        elif not stop_flags and tok == "--probe":
+            run_probe = True
+        elif not stop_flags and tok.startswith("-") and tok != "-":
+            import argparse
+            parser = argparse.ArgumentParser(description="Check that boxes are ready for unattended agent work.")
+            parser.add_argument("hosts", nargs="*", help="SSH targets; `local` is this box (default)")
+            parser.add_argument("--json", action="store_true", help="print the full result as JSON")
+            parser.add_argument("--share", action="store_true", help="JSON for a public bug report, with private names masked")
+            parser.add_argument("--probe", action="store_true", help=argparse.SUPPRESS)
+            args = parser.parse_args(argv)
+            return args.json, args.share, args.probe, args.hosts
+        else:
+            hosts.append(tok)
+    return as_json, share, run_probe, hosts
+
+
 def main() -> int:
-    if sys.argv[1:] == ["--probe"]:
+    as_json, share, run_probe, raw_hosts = parse_cli(sys.argv[1:])
+    if run_probe:
         print("T3RESULT " + json.dumps(probe()), flush=True)
         return 0
-    import argparse
-    parser = argparse.ArgumentParser(description="Check that boxes are ready for unattended agent work.")
-    parser.add_argument("hosts", nargs="*", help="SSH targets; `local` is this box (default)")
-    parser.add_argument("--json", action="store_true", help="print the full result as JSON")
-    parser.add_argument("--share", action="store_true", help="JSON for a public bug report, with private names masked")
-    parser.add_argument("--probe", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    if args.probe:
-        print("T3RESULT " + json.dumps(probe()), flush=True)
-        return 0
-    source = Path(__file__).read_text()
-    targets = args.hosts or ["local"]
-    with ThreadPoolExecutor(len(targets)) as pool:
-        hosts = list(pool.map(lambda t: check_host(t, source), targets))
-    if args.share:
+    targets = raw_hosts or ["local"]
+    source: Optional[str] = None
+
+    def check_one(target: str) -> dict:
+        if target == "local" and platform.system() == "Linux":
+            plain = local_plain_env()
+            if plain is not None:
+                return {**probe(plain=plain), "name": "local"}
+        nonlocal source
+        if source is None:
+            source = Path(__file__).read_text()
+        return check_host(target, source)
+
+    if len(targets) == 1:
+        hosts = [check_one(targets[0])]
+    else:
+        source = Path(__file__).read_text()
+        with ThreadPoolExecutor(len(targets)) as pool:
+            hosts = list(pool.map(check_one, targets))
+    if share:
         print(json.dumps([mask(h, n) for n, h in enumerate(hosts, 1)], indent=2))
-    elif args.json:
+    elif as_json:
         print(json.dumps(hosts, indent=2))
     else:
         print(render(hosts, sys.stdout.isatty() and not os.environ.get("NO_COLOR")))

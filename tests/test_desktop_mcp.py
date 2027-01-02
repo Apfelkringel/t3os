@@ -629,12 +629,105 @@ class DesktopMcpTests(unittest.TestCase):
             return {"n": 1, "display": ":101", "conn": object()}  # the old number can be free again
 
         with mock.patch.multiple(server, run=run, daemon=daemon, drop=server.space.clear, owned=lambda: True,
-                                 answers=lambda path: alive[0], app_windows=lambda *a, **k: ["0x1"]):
+                                 answers=lambda path: alive[0], app_windows=lambda *a, **k: ["0x1"],
+                                 x11_screenshot=lambda *a, **k: None):
             server.display()
             dies[0] = True
             with self.assertRaisesRegex(RuntimeError, "(?s)replaced.*old screen is gone"):
                 server.screenshot()
             self.assertEqual(server.screenshot().data, b"png")
+
+    def test_x11_screenshot_encodes_rgb_png_and_falls_back_on_unsupported_visual(self):
+        import struct
+        import zlib
+        server = load_server()
+
+        def build_setup(w, h, bpp=32, masks=(0xFF0000, 0x00FF00, 0x0000FF)):
+            vendor = b"TestX11!"
+            fmt = struct.pack("<BBBxxxxx", 24, bpp, 32)
+            vis = struct.pack("<IBBHIIIxxxx", 0x21, 4, 8, 256, *masks)
+            depth = struct.pack("<BxHxxxx", 24, 1) + vis
+            scr = (struct.pack("<IIIIIHH", 0x100, 0, 0, 0, 0, w, h)
+                   + b"\x00" * 8
+                   + struct.pack("<IBBBB", 0x21, 0, 0, 24, 1)
+                   + depth)
+            body = struct.pack("<IIIIHHBBBBBBBBxxxx", 0, 0, 0, 0, len(vendor), 0, 1, 1, 0, 0, 32, 32, 8, 255) + vendor + fmt + scr
+            return struct.pack("<BBHHH", 1, 0, 11, 0, len(body) // 4) + body
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="t3x11-") as tmp:
+            sock_path = os.path.join(tmp, "X99")
+            pixels = bytes([
+                0x00, 0x00, 0xFF, 0x00,  0x00, 0xFF, 0x00, 0x00,
+                0xFF, 0x00, 0x00, 0x00,  0xFF, 0xFF, 0xFF, 0x00,
+            ])
+            received_auth = []
+
+            def serve_one(setup_blob, send_image=True):
+                if os.path.exists(sock_path):
+                    os.unlink(sock_path)
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(sock_path)
+                srv.listen(1)
+
+                def worker():
+                    try:
+                        conn, _ = srv.accept()
+                        with conn:
+                            req = conn.recv(1024)
+                            nlen, dlen = struct.unpack_from("<HH", req, 6)
+                            an = req[12:12 + nlen]
+                            ad_off = 12 + ((nlen + 3) & ~3)
+                            ad = req[ad_off:ad_off + dlen]
+                            received_auth.append((an, ad))
+                            conn.sendall(setup_blob)
+                            if send_image:
+                                gi = conn.recv(20)
+                                assert gi[0] == 73
+                                conn.sendall(struct.pack("<BBHI", 1, 24, 1, len(pixels) // 4) + b"\x00" * 24 + pixels)
+                    finally:
+                        srv.close()
+
+                t = threading.Thread(target=worker, daemon=True)
+                t.start()
+                return t
+
+            xauth = os.path.join(tmp, "Xauthority")
+            host = os.uname().nodename.encode()
+            cookie = b"\x01\x02\x03\x04"
+            with open(xauth, "wb") as fh:
+                for val in (host, b"99", b"MIT-MAGIC-COOKIE-1", cookie):
+                    if val is host:
+                        fh.write(struct.pack(">H", 256))
+                    fh.write(struct.pack(">H", len(val)) + val)
+
+            t = serve_one(build_setup(2, 2))
+            with mock.patch.object(server, "X11_UNIX_DIR", tmp), \
+                    mock.patch.dict(os.environ, {"XAUTHORITY": xauth}):
+                png = server.x11_screenshot(":99", timeout=5.0)
+            t.join(timeout=5)
+            self.assertIsNotNone(png)
+            self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertEqual(received_auth[-1], (b"MIT-MAGIC-COOKIE-1", cookie))
+            ihdr_len = struct.unpack_from(">I", png, 8)[0]
+            self.assertEqual(png[12:16], b"IHDR")
+            w, h, depth, ctype = struct.unpack_from(">IIBB", png, 16)
+            self.assertEqual((w, h, depth, ctype), (2, 2, 8, 2))
+            idat_off = 8 + 12 + ihdr_len
+            idat_len = struct.unpack_from(">I", png, idat_off)[0]
+            self.assertEqual(png[idat_off + 4:idat_off + 8], b"IDAT")
+            raw_rows = zlib.decompress(png[idat_off + 8:idat_off + 8 + idat_len])
+            expected_rows = bytes([
+                0, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00,
+                0, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+            ])
+            self.assertEqual(raw_rows, expected_rows)
+
+            t2 = serve_one(build_setup(2, 2, bpp=16), send_image=False)
+            with mock.patch.object(server, "X11_UNIX_DIR", tmp), \
+                    mock.patch.dict(os.environ, {"XAUTHORITY": xauth}):
+                self.assertIsNone(server.x11_screenshot(":99", timeout=5.0))
+            t2.join(timeout=5)
+            self.assertIsNone(server.x11_screenshot("remote:0"))
 
     def test_one_non_utf8_title_does_not_hide_the_other_windows(self):
         server = load_server()
