@@ -115,11 +115,12 @@ r 'systemctl --user daemon-reload &&
      systemctl --user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh
    fi &&
    if [ -n "${HOME:-}" ]; then
-     new_path=$(/usr/bin/python3 -c "import sys
-home, raw_env = sys.argv[1], sys.argv[2]
+     new_path=$(printf "%s\n" "$mgr_env" | /usr/bin/python3 -c "import sys
+home, raw_env = sys.argv[1], sys.stdin.read()
 raw = next((l.split(\"=\", 1)[1] for l in raw_env.splitlines() if l.startswith(\"PATH=\")), None)
 def unquote(s):
     out, i, n = [], 0, len(s)
+    hexch = \"0123456789abcdefABCDEF\"
     while i < n:
         c = s[i]
         if c == \"\$\" and i + 1 < n and s[i + 1] == chr(39):
@@ -135,7 +136,15 @@ def unquote(s):
                     e = s[i]
                     m = {\"a\":\"\a\",\"b\":\"\b\",\"e\":\"\x1b\",\"E\":\"\x1b\",\"f\":\"\f\",\"n\":\"\n\",\"r\":\"\r\",\"t\":\"\t\",\"v\":\"\v\",chr(92):chr(92),chr(39):chr(39),chr(34):chr(34)}
                     if e in m: out.append(m[e]); i += 1
-                    elif e == \"x\" and i + 2 < n: out.append(chr(int(s[i+1:i+3], 16))); i += 3
+                    elif e == \"x\":
+                        if i + 2 >= n or not all(h in hexch for h in s[i+1:i+3]): return None
+                        out.append(chr(int(s[i+1:i+3], 16))); i += 3
+                    elif e in (\"u\", \"U\"):
+                        w = 4 if e == \"u\" else 8
+                        if i + w >= n or not all(h in hexch for h in s[i+1:i+1+w]): return None
+                        cp = int(s[i+1:i+1+w], 16)
+                        if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF: return None
+                        out.append(chr(cp)); i += 1 + w
                     elif e in \"01234567\":
                         j = i
                         while j < min(n, i + 3) and s[j] in \"01234567\": j += 1
@@ -172,7 +181,7 @@ missing = [d for d in tools if d not in parts]
 if missing:
     base = cur or \"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"
     sys.stdout.write(\":\".join(missing) + \":\" + base)
-" "$HOME" "$mgr_env") &&
+" "$HOME") &&
      if [ -n "$new_path" ]; then
        systemctl --user set-environment "PATH=$new_path"
      fi

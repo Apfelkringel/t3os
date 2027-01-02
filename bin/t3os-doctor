@@ -812,12 +812,26 @@ def unquote_systemd_env(raw: str) -> Optional[str]:
                     if esc in simple:
                         out.append(simple[esc])
                         i += 1
-                    elif esc == "x" and i + 2 < n:
-                        try:
-                            out.append(chr(int(raw[i + 1:i + 3], 16)))
-                        except ValueError:
+                    elif esc == "x":
+                        if i + 2 >= n:
                             return None
+                        hx = raw[i + 1:i + 3]
+                        if not all(h in "0123456789abcdefABCDEF" for h in hx):
+                            return None
+                        out.append(chr(int(hx, 16)))
                         i += 3
+                    elif esc in ("u", "U"):
+                        width = 4 if esc == "u" else 8
+                        if i + width >= n:
+                            return None
+                        hx = raw[i + 1:i + 1 + width]
+                        if not all(h in "0123456789abcdefABCDEF" for h in hx):
+                            return None
+                        codepoint = int(hx, 16)
+                        if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+                            return None
+                        out.append(chr(codepoint))
+                        i += 1 + width
                     elif esc in "01234567":
                         j = i
                         while j < min(n, i + 3) and raw[j] in "01234567":

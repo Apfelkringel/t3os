@@ -662,10 +662,12 @@ class ShellTests(unittest.TestCase):
                     with self.subTest(quoted=quoted), \
                             mock.patch.object(doctor, "run", return_value=(0, quoted, "")):
                         self.assertEqual(doctor.shell_service_path(box)[0], doctor.OK)
-                with mock.patch.object(doctor, "run", return_value=(0, 'PATH="/unclosed\n', "")):
-                    status, detail = doctor.shell_service_path(box)
-                    self.assertEqual(status, doctor.WARN)
-                    self.assertIn("cannot parse", detail)
+                for bad_quoted in ('PATH="/unclosed\n', "PATH=$'\\x1'\n", "PATH=$'\\xZZ'\n", "PATH=$'\\u12'\n"):
+                    with self.subTest(bad_quoted=bad_quoted), \
+                            mock.patch.object(doctor, "run", return_value=(0, bad_quoted, "")):
+                        status, detail = doctor.shell_service_path(box)
+                        self.assertEqual(status, doctor.WARN)
+                        self.assertIn("cannot parse", detail)
 
 
 class ScreenControlTests(unittest.TestCase):

@@ -1184,6 +1184,17 @@ xdpyinfo() { echo "  dimensions:    1440x900 pixels"; }
                 self.assertEqual(out_path.split(":").count("/home/tester/.local/bin"), 1)
                 self.assertNotIn('"', out_path)
 
+        # Malformed quoting or invalid \x escapes must fail closed without calling set-environment.
+        for bad_quoted in ('"/unclosed', "$'\\x1'", "$'\\xZZ'", "$'\\u12'"):
+            with self.subTest(bad_quoted=bad_quoted):
+                bad = subprocess.run(
+                    ["bash", "-c", mocks + restart_fn + "\n" + refresh],
+                    env={"HOME": "/home/tester", "mgr_path": bad_quoted, "FORCE": "1"},
+                    text=True, capture_output=True,
+                )
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertNotIn("set-env:", bad.stdout)
+
         # If systemctl --user show-environment fails, never overwrite PATH with defaults.
         fail_mocks = mocks.replace(
             'printf \'BASH_ENV=/usr/local/lib/t3os/agent-shell.sh\\nPATH=%s\\n\' "$mgr_path" ;;',
