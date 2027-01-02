@@ -1967,6 +1967,7 @@ class UpdateTests(CommandTests):
             'LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*\\n'
             'LISTEN 0 511 127.0.0.1:5173 0.0.0.0:* users:(("vite\\x1b[31m",pid=4201,fd=12))\\n'
             'LISTEN 0 511 [::1]:3000 [::]:* users:(("node",pid=4202,fd=14),("node",pid=4202,fd=15))\\n'
+            'LISTEN 0 128 [2001:db8::1]%eth0:5999 [::]:*\\n'
             'LISTEN 0 128 [fe80::1%wlp2s0]:8080 [::]:* users:(("python3",pid=4204,fd=7))\\n'
             'LISTEN 0 10 127.0.0.1:9222 0.0.0.0:* users:(("chrome",pid=4203,fd=20))\\n'
         )
@@ -1983,7 +1984,7 @@ class UpdateTests(CommandTests):
             code, out = self.run_command("ports")
             self.assertEqual(code, 0, out)
             lines = out.strip().splitlines()
-            self.assertEqual(len(lines), 6, lines)
+            self.assertEqual(len(lines), 7, lines)
             self.assertIn("22", lines[1])
             self.assertIn("(other user)", lines[1])
             self.assertIn("3000", lines[2])
@@ -1993,10 +1994,13 @@ class UpdateTests(CommandTests):
             self.assertIn("5173", lines[3])
             self.assertIn("t3os-run-web.service (job=web)", lines[3])
             self.assertNotIn("\x1b", out)
-            self.assertIn("8080", lines[4])
-            self.assertIn(" fe80::1 ", lines[4])
-            self.assertNotIn("[fe80::1", lines[4])
-            self.assertIn("9222", lines[5])
+            self.assertIn("5999", lines[4])
+            self.assertIn(" 2001:db8::1 ", lines[4])
+            self.assertNotIn("]", lines[4])
+            self.assertIn("8080", lines[5])
+            self.assertIn(" fe80::1 ", lines[5])
+            self.assertNotIn("[fe80::1", lines[5])
+            self.assertIn("9222", lines[6])
 
             # Single occupied port owned by a t3os run job prints stop hint.
             code, out = self.run_command("ports", "5173")

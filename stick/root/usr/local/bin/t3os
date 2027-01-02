@@ -1674,7 +1674,7 @@ def listening_tcp_entries() -> List[dict]:
         port = int(port_str)
         if not (1 <= port <= 65535):
             continue
-        addr = sanitize_cdp_field(raw_host.strip("[]").split("%", 1)[0], 45) or "*"
+        addr = sanitize_cdp_field(raw_host.split("%", 1)[0].strip("[]"), 45) or "*"
         owners = re.findall(r'\("([^"\n]*)",pid=(\d+),fd=\d+\)', line)
         if not owners:
             fallback_pids = re.findall(r"pid=(\d+)", line)
