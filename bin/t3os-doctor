@@ -462,7 +462,8 @@ def boot_tailscale(box: Box) -> Result:
             cli = app
     if not cli:
         return FAIL, "tailscale not installed"
-    rc, out, err = run([os.path.realpath(cli), "status", "--json"], env=box.env)
+    real_cli = os.path.realpath(cli)
+    rc, out, err = run([real_cli, "status", "--json"], env=box.env)
     try:
         status = json.loads(out)
     except ValueError:
@@ -479,16 +480,38 @@ def boot_tailscale(box: Box) -> Result:
     if rc != 0 or not isinstance(me, dict) or not isinstance(me.get("DNSName", ""), str):
         return WARN, "cannot read this PC's Tailscale status"
     name = me.get("DNSName", "").rstrip(".")
+    operator_note = ""
+    box_user = getattr(box, "user", None)
+    user_name = getattr(box_user, "pw_name", "") if box_user is not None else ""
+    user_uid = getattr(box_user, "pw_uid", 0) if box_user is not None else 0
+    if box.linux and user_name and user_uid != 0:
+        prc, pout, _ = run([real_cli, "debug", "prefs"], env=box.env)
+        if prc == 0:
+            try:
+                prefs = json.loads(pout)
+            except ValueError:
+                prefs = None
+            if isinstance(prefs, dict) and "OperatorUser" in prefs and isinstance(prefs.get("OperatorUser"), (str, type(None))):
+                op = prefs["OperatorUser"] or ""
+                if not op:
+                    operator_note = "Tailscale operator is not set (run: sudo tailscale set --operator=$USER)"
+                elif op != user_name:
+                    operator_note = "Tailscale operator does not match current user (run: sudo tailscale set --operator=$USER)"
     expiry = me.get("KeyExpiry")
     if expiry in (None, ""):
+        if operator_note:
+            return WARN, f"{name}; {operator_note}" if name else operator_note
         return OK, name
     try:
         stamp = re.sub(r"\.\d+(?=Z|[+-])", "", expiry)
         left = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z") - datetime.now(timezone.utc)
     except (TypeError, ValueError):
-        return WARN, "cannot read when the Tailscale node key expires"
-    return (FAIL if left.days < 14 else WARN), \
-        f"node key expires {expiry[:10]} ({left.days} days); then it drops off until someone logs in"
+        detail = "cannot read when the Tailscale node key expires"
+        return WARN, f"{detail}; {operator_note}" if operator_note else detail
+    detail = f"node key expires {expiry[:10]} ({left.days} days); then it drops off until someone logs in"
+    if operator_note:
+        detail = f"{detail}; {operator_note}"
+    return (FAIL if left.days < 14 else WARN), detail
 
 
 def resolved_has_resilient_dns(text: str) -> bool:

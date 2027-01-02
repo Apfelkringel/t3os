@@ -222,6 +222,66 @@ class TailscaleTests(unittest.TestCase):
                                  (doctor.OK, "host.your-tailnet.ts.net"))
                 run.assert_called_once_with([os.path.realpath(str(link)), "status", "--json"], env={"PATH": tmp})
 
+    def test_tailscale_operator_mismatch_warns_without_leaking_username(self):
+        class FakeUser:
+            def __init__(self, pw_name, pw_uid):
+                self.pw_name = pw_name
+                self.pw_uid = pw_uid
+
+        status_ok = json.dumps({"BackendState": "Running", "Self": {"DNSName": "box.your-tailnet.ts.net."}})
+        status_exp = json.dumps({
+            "BackendState": "Running",
+            "Self": {"DNSName": "box.your-tailnet.ts.net.", "KeyExpiry": "2032-01-14T00:00:00Z"},
+        })
+        status_warn_exp = json.dumps({
+            "BackendState": "Running",
+            "Self": {"DNSName": "box.your-tailnet.ts.net.", "KeyExpiry": "2032-01-20T00:00:00Z"},
+        })
+
+        def check_with(status_json, prefs_reply, pw_name="tester", pw_uid=1000):
+            box = self._box(linux=True)
+            box.user = FakeUser(pw_name, pw_uid)
+            def fake_run(cmd, env=None):
+                if cmd[1:] == ["status", "--json"]:
+                    return (0, status_json, "")
+                if cmd[1:] == ["debug", "prefs"]:
+                    return prefs_reply
+                raise AssertionError(f"unexpected cmd: {cmd}")
+            with mock.patch.object(box, "which", return_value="/usr/bin/tailscale"), \
+                    mock.patch.object(doctor, "run", side_effect=fake_run):
+                return doctor.boot_tailscale(box)
+
+        # Matching operator stays OK.
+        self.assertEqual(check_with(status_ok, (0, json.dumps({"OperatorUser": "tester"}), "")),
+                         (doctor.OK, "box.your-tailnet.ts.net"))
+        # Mismatched operator warns without leaking the wrong operator name.
+        level, detail = check_with(status_ok, (0, json.dumps({"OperatorUser": "wronguser"}), ""))
+        self.assertEqual(level, doctor.WARN)
+        self.assertIn("sudo tailscale set --operator=$USER", detail)
+        self.assertNotIn("wronguser", detail)
+        # Empty or null operator warns too.
+        for val in ("", None):
+            level, detail = check_with(status_ok, (0, json.dumps({"OperatorUser": val}), ""))
+            self.assertEqual(level, doctor.WARN)
+            self.assertIn("operator is not set", detail)
+        # Running as root never false-warns on a non-root OperatorUser.
+        self.assertEqual(check_with(status_ok, (0, json.dumps({"OperatorUser": "tester"}), ""), "root", 0),
+                         (doctor.OK, "box.your-tailnet.ts.net"))
+        # Failed debug prefs does not break an otherwise healthy status check.
+        self.assertEqual(check_with(status_ok, (1, "", "unsupported")),
+                         (doctor.OK, "box.your-tailnet.ts.net"))
+        # Key expiry FAIL stays FAIL and keeps the operator note; expiry WARN combines both.
+        with mock.patch.object(doctor, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2032, 1, 1, tzinfo=timezone.utc)
+            level, detail = check_with(status_exp, (0, json.dumps({"OperatorUser": "wronguser"}), ""))
+            self.assertEqual(level, doctor.FAIL)
+            self.assertIn("13 days", detail)
+            self.assertIn("sudo tailscale set --operator=$USER", detail)
+            level, detail = check_with(status_warn_exp, (0, json.dumps({"OperatorUser": "wronguser"}), ""))
+            self.assertEqual(level, doctor.WARN)
+            self.assertIn("19 days", detail)
+            self.assertIn("sudo tailscale set --operator=$USER", detail)
+
 
 class LidTests(unittest.TestCase):
     def test_a_lid_setting_with_a_hyphen_is_named(self):

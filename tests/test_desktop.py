@@ -244,7 +244,9 @@ class DesktopTests(unittest.TestCase):
                 self.assertIn("did not answer a restart check", str(stopped.exception))
 
     def test_chrome_fills_the_screen_unless_the_caller_sets_a_size(self):
-        script = (ROOT / "usr/local/bin/google-chrome").read_text().replace("exec /usr/bin/google-chrome-stable", "echo")
+        script = (ROOT / "usr/local/bin/google-chrome").read_text() \
+            .replace("/dev/dri/renderD*", "/nonexistent/dri/renderD*") \
+            .replace("exec /usr/bin/google-chrome-stable", "echo")
         def run(*args, display=":101"):
             env = {"PATH": "/usr/bin:/bin", **({"DISPLAY": display} if display else {})}
             return subprocess.run(["sh", "-c", script, "google-chrome", *args], env=env, check=True,
@@ -253,6 +255,56 @@ class DesktopTests(unittest.TestCase):
         for args in (["--window-size=860,770", "x"], ["--headless=new", "x"], ["--kiosk"], ["--start-fullscreen"]):
             self.assertEqual(run(*args), " ".join(args))
         self.assertEqual(run("x", display=None), "x")
+
+    def test_chrome_enables_vulkan_only_for_headed_hardware_gpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dri = base / "dri"
+            dri.mkdir()
+            fakebin = base / "bin"
+            fakebin.mkdir()
+            (fakebin / "timeout").write_text("#!/bin/sh\nshift\nexec \"$@\"\n")
+            (fakebin / "timeout").chmod(0o755)
+            (fakebin / "vulkaninfo").write_text("#!/bin/sh\nprintf '%s\\n' \"$VK_OUT\"\n")
+            (fakebin / "vulkaninfo").chmod(0o755)
+            script = (ROOT / "usr/local/bin/google-chrome").read_text() \
+                .replace("/dev/dri/renderD*", f"{dri}/renderD*") \
+                .replace("exec /usr/bin/google-chrome-stable", "printf '%s\\n'")
+
+            def run(*args, display=":99", vk="deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"):
+                env = {"PATH": f"{fakebin}:/usr/bin:/bin", "VK_OUT": vk}
+                if display is not None:
+                    env["DISPLAY"] = display
+                return subprocess.check_output(
+                    ["sh", "-c", script, "google-chrome", *args], env=env, text=True,
+                ).splitlines()
+
+            # Without render node: no Vulkan flags.
+            self.assertNotIn("--use-angle=vulkan", run("http://a/"))
+            # With render node + software CPU Vulkan only: no Vulkan flags.
+            (dri / "renderD128").touch()
+            self.assertNotIn("--use-angle=vulkan", run("http://a/", vk="deviceType = PHYSICAL_DEVICE_TYPE_CPU"))
+            # Headed + hardware GPU: enables ANGLE/Vulkan.
+            hw = run("http://a/")
+            self.assertIn("--use-gl=angle", hw)
+            self.assertIn("--use-angle=vulkan", hw)
+            self.assertIn("--enable-features=Vulkan", hw)
+            # Headless, no DISPLAY, or caller GPU/info flags: never adds Vulkan flags.
+            for blocked in (
+                ("--headless=new", "http://a/"),
+                ("--headless", "http://a/"),
+                ("--use-gl=desktop", "http://a/"),
+                ("--use-angle=gl", "http://a/"),
+                ("--disable-gpu", "http://a/"),
+                ("--disable-vulkan", "http://a/"),
+                ("--enable-features=OtherFeature", "http://a/"),
+                ("--ozone-platform=headless", "http://a/"),
+                ("--version",),
+            ):
+                self.assertNotIn("--use-angle=vulkan", run(*blocked), blocked)
+            self.assertNotIn("--use-angle=vulkan", run("http://a/", display=None))
+            # Positional arguments after -- do not disable Vulkan.
+            self.assertIn("--use-angle=vulkan", run("--", "--headless"))
 
     def test_only_provisioning_enables_screen_services(self):
         sbin = ROOT / "usr/local/sbin"
@@ -728,6 +780,7 @@ class SpaceDaemonTests(unittest.TestCase):
 
     def test_chrome_uses_the_open_url_profile_only_while_the_screen_is_live(self):
         script = (ROOT / "usr/local/bin/google-chrome").read_text() \
+            .replace("/dev/dri/renderD*", "/nonexistent/dri/renderD*") \
             .replace("exec /usr/bin/google-chrome-stable", "printf '%s\\n'") \
             .replace("/usr/local/bin/t3os-space list", f"cat '{self.home}/list'")
 

@@ -268,3 +268,31 @@ class AgentShellTests(unittest.TestCase):
                 )
                 gen_path = next(line.split("=", 1)[1] for line in out.splitlines() if line.startswith("PATH="))
                 self.assertTrue(gen_path.startswith("/home/tester/.local/bin:"), gen_path)
+
+    def test_agent_shell_disables_pagers_and_git_prompts_only_for_agents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hook = Path(tmp) / "agent-shell.sh"
+            hook.write_text((ROOT / HOOK[1:]).read_text().replace("/tmp/", tmp + "/"))
+            probe = 'printf "%s|%s|%s\\n" "${GIT_TERMINAL_PROMPT-unset}" "${PAGER-unset}" "${GIT_PAGER-unset}"'
+
+            def run(**env):
+                return subprocess.check_output(
+                    ["bash", "-eu", "-c", probe],
+                    env={"PATH": "/usr/bin:/bin", "BASH_ENV": str(hook), **env},
+                    stdin=subprocess.DEVNULL, text=True,
+                ).strip()
+
+            # Outside an agent session (e.g. human SSH): untouched.
+            self.assertEqual(run(), "unset|unset|unset")
+            # Inside agent sessions: non-interactive defaults applied.
+            for env in (
+                {"CLAUDE_CODE_SESSION_ID": "sess-1"},
+                {"CODEX_THREAD_ID": "sess-2"},
+                {"ANTIGRAVITY_CONVERSATION_ID": "sess-3"},
+            ):
+                self.assertEqual(run(**env), "0|cat|cat", env)
+            # Explicit caller values (including empty string) are preserved.
+            self.assertEqual(
+                run(CODEX_THREAD_ID="sess-2", GIT_TERMINAL_PROMPT="1", PAGER="less", GIT_PAGER=""),
+                "1|less|",
+            )

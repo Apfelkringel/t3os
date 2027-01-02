@@ -11,6 +11,10 @@ case ${T3OS_AGENT:-} in
   *) _t3os_key=${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}} ;;
 esac
 if [[ $_t3os_key =~ ^[a-zA-Z0-9-]{1,64}$ ]]; then
+  # Keep agent shells non-interactive: never hang on pagers or Git credential prompts.
+  if [[ -z ${GIT_TERMINAL_PROMPT+x} ]]; then export GIT_TERMINAL_PROMPT=0; fi
+  if [[ -z ${PAGER+x} ]]; then export PAGER=cat; fi
+  if [[ -z ${GIT_PAGER+x} ]]; then export GIT_PAGER=cat; fi
   # Older T3 servers can still pass the shared viewer's DISPLAY to agents.
   # Keep explicit displays such as SSH forwarding and xvfb-run.
   if [[ -n ${T3OS_DISPLAY:-} ]]; then

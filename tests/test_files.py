@@ -499,36 +499,59 @@ class FileTests(unittest.TestCase):
         import select
         import time
 
-        with tempfile.TemporaryDirectory() as tmp:
-            # A private package database with one installed package. Nothing to download or install.
-            for folder in ("var/lib/dpkg/updates", "var/lib/apt/lists/partial", "var/cache/apt/archives/partial"):
-                Path(tmp, folder).mkdir(parents=True)
-            dpkg = Path(tmp, "var/lib/dpkg")
-            (dpkg / "status").write_text("Package: t3os-test\nStatus: install ok installed\n"
-                                         "Architecture: all\nVersion: 1\n\n")
-            conf = Path(tmp, "apt.conf")
-            conf.write_text(f'Dir "{tmp}";\nDir::Etc::parts "{ROOT}/etc/apt/apt.conf.d";\n'
-                            f'Dir::State::status "{dpkg}/status";\nDir::Bin::dpkg "/bin/false";\n')
-            with (dpkg / "lock-frontend").open("w") as lock:
-                fcntl.lockf(lock, fcntl.LOCK_EX)
-                proc = subprocess.Popen(
-                    ["apt-get", "-o", "quiet=0", "install", "-y", "t3os-test"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "APT_CONFIG": str(conf)})
-                self.addCleanup(proc.communicate)
-                self.addCleanup(proc.kill)
-                # apt-get prints the lock path on stdout while waiting, without a newline.
-                deadline = time.monotonic() + 5
-                progress = b""
-                while os.fsencode(lock.name) not in progress:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
-                        self.fail("apt-get did not report waiting for the lock within 5 seconds")
-                    chunk = proc.stdout.read1(4096)
-                    self.assertTrue(chunk, "apt-get exited without reporting a lock wait")
-                    progress += chunk
-                self.assertIn(b"Waiting for cache lock:", progress)
-            _, error = proc.communicate(timeout=10)
-            self.assertEqual(proc.returncode, 0, error)
+        tools = ["apt-get"] + (["apt"] if shutil.which("apt") else [])
+        for tool in tools:
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmp:
+                # A private package database with one installed package. Nothing to download or install.
+                for folder in ("var/lib/dpkg/updates", "var/lib/apt/lists/partial", "var/cache/apt/archives/partial"):
+                    Path(tmp, folder).mkdir(parents=True)
+                dpkg = Path(tmp, "var/lib/dpkg")
+                (dpkg / "status").write_text("Package: t3os-test\nStatus: install ok installed\n"
+                                             "Architecture: all\nVersion: 1\n\n")
+                conf = Path(tmp, "apt.conf")
+                conf.write_text(f'Dir "{tmp}";\nDir::Etc::parts "{ROOT}/etc/apt/apt.conf.d";\n'
+                                f'Dir::State::status "{dpkg}/status";\nDir::Bin::dpkg "/bin/false";\n')
+                with (dpkg / "lock-frontend").open("w") as lock:
+                    fcntl.lockf(lock, fcntl.LOCK_EX)
+                    proc = subprocess.Popen(
+                        [tool, "-o", "quiet=0", "install", "-y", "t3os-test"],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "APT_CONFIG": str(conf)})
+                    self.addCleanup(proc.communicate)
+                    self.addCleanup(proc.kill)
+                    # apt/apt-get prints the lock path while waiting, without a newline.
+                    deadline = time.monotonic() + 5
+                    progress = b""
+                    while os.fsencode(lock.name) not in progress:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+                            self.fail(f"{tool} did not report waiting for the lock within 5 seconds")
+                        chunk = proc.stdout.read1(4096)
+                        self.assertTrue(chunk, f"{tool} exited without reporting a lock wait")
+                        progress += chunk
+                    self.assertIn(b"Waiting for cache lock:", progress)
+                out, _ = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 0, out.decode(errors="replace"))
+
+    def test_needrestart_apt_lock_scope_timeout_and_playwright_guidance(self):
+        nr = (ROOT / "etc/needrestart/conf.d/90-t3os.conf").read_text()
+        self.assertRegex(nr, r"(?m)^\$nrconf\{restart\}\s*=\s*'l';\s*$")
+        self.assertNotIn("/run/t3os-firstboot", nr)
+        if shutil.which("perl"):
+            res = subprocess.run(["perl", "-c", str(ROOT / "etc/needrestart/conf.d/90-t3os.conf")],
+                                 capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+        lock_cfg = (ROOT / "etc/apt/apt.conf.d/55t3os-lock").read_text()
+        self.assertIn('Binary::apt::DPkg::Lock::Timeout "600";', lock_cfg)
+        self.assertIn('Binary::apt-get::DPkg::Lock::Timeout "600";', lock_cfg)
+
+        scope_cfg = (ROOT / "etc/systemd/user/t3code-.scope.d/10-t3os.conf").read_text()
+        self.assertRegex(scope_cfg, r"(?m)^TimeoutStopSec=15s$")
+
+        agents_md = (ROOT / "etc/t3os/AGENTS.md").read_text()
+        self.assertIn('channel: "chrome"', agents_md)
+        self.assertIn("--no-remove", agents_md)
 
     def test_every_link_to_this_repo_is_the_right_one(self):
         """Runtime tools stay on upstream releases; only fork install docs link the fork."""
