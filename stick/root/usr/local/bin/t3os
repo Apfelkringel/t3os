@@ -27,8 +27,9 @@ from __future__ import annotations
 import os
 import sys
 
+DOCTOR_PATH = "/usr/local/bin/t3os-doctor"
 if __name__ == "__main__" and sys.argv[1:2] == ["doctor"]:
-    os.execv("/usr/local/bin/t3os-doctor", ["/usr/local/bin/t3os-doctor", *sys.argv[2:]])
+    os.execv(DOCTOR_PATH, [DOCTOR_PATH, *sys.argv[2:]])
 
 import contextlib
 import errno
@@ -55,7 +56,7 @@ REPO = re.sub(r"/releases$", "", RELEASES)
 HISTORY = Path("/var/lib/t3os/history.jsonl")  # the installer writes the first line
 RELEASE_TEXT = Path("/usr/local/lib/t3os/release")
 GUIDE = Path("/usr/local/share/t3os/guide")  # the guide from the install, for offline use
-DOCTOR = Path("/usr/local/bin/t3os-doctor")
+DOCTOR = Path(DOCTOR_PATH)
 WIFI = Path("/etc/t3os/wifi.yaml")
 CACHE = Path.home() / ".cache/t3os"
 DRAFTS = Path.home() / ".local/state/t3os/feedback"
@@ -1794,9 +1795,13 @@ def build_held_ancestors(held: List[str]) -> set:
 
 
 def path_is_held(target: Path, held: List[str]) -> bool:
-    prefix = str(target)
+    prefix = os.path.normpath(str(target))
     slash = prefix + os.sep
-    return any(p == prefix or p.startswith(slash) for p in held)
+    for raw in held:
+        for p in (raw, os.path.normpath(raw)):
+            if p == prefix or p.startswith(slash):
+                return True
+    return False
 
 
 def scan_dir_stats(path: Path, *, uid: Optional[int] = None, stale_before: Optional[float] = None,
@@ -2356,7 +2361,7 @@ def clean(args: argparse.Namespace) -> None:
 # -------------------------------------------------------------------- main
 
 
-def parse(argv: List[str]):
+def parse(argv: List[str]) -> argparse.Namespace:
     import argparse
     about = (__doc__ or "").split("\n\n")
     parser = argparse.ArgumentParser(prog="t3os", description="\n\n".join((about[0], *about[2:4])),
@@ -2483,8 +2488,6 @@ def parse(argv: List[str]):
 
 
 def main() -> int:
-    if sys.argv[1:2] == ["doctor"]:
-        os.execv(str(DOCTOR), [str(DOCTOR), *sys.argv[2:]])
     args = parse(sys.argv[1:])
     if getattr(args, "notice", False):
         try:

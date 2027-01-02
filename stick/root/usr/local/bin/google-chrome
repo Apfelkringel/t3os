@@ -10,7 +10,7 @@ for arg do
     --headless|--headless=*) maximize=; profile=headless; headless=1 ;;
     --window-*|--start-*|--kiosk*) maximize= ;;
     --user-data-dir|--user-data-dir=*) profile=explicit ;;
-    --use-gl|--use-gl=*|--use-angle|--use-angle=*|--disable-gpu|--disable-vulkan|--enable-features|--enable-features=*|--ozone-platform=headless|--version|--help|-h) gpu_override=1 ;;
+    --use-gl|--use-gl=*|--use-angle|--use-angle=*|--disable-gpu|--disable-vulkan|--enable-features|--enable-features=*|--disable-features|--disable-features=*|--ozone-platform=headless|--version|--help|-h) gpu_override=1 ;;
   esac
 done
 [ -z "$maximize" ] || set -- --start-maximized "$@"

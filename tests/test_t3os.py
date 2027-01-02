@@ -2057,13 +2057,12 @@ class UpdateTests(CommandTests):
     def test_clean_fast_helpers_and_lazy_parse_preserve_exact_semantics(self):
         held = ["/tmp/a/b/c", "/tmp/x//y/z", "/tmp/only"]
         ancestors = t3os.build_held_ancestors(held)
-        for target in ("/tmp/a", "/tmp/a/b", "/tmp/a/b/c", "/tmp/x", "/tmp/only", "/tmp/other", "/tmp/ab"):
+        for target in ("/tmp/a", "/tmp/a/b", "/tmp/a/b/c", "/tmp/x", "/tmp/x/y", "/tmp/only", "/tmp/other", "/tmp/ab"):
             self.assertEqual(
                 target in ancestors,
                 t3os.path_is_held(Path(target), held),
                 target,
             )
-        self.assertIn("/tmp/x/y", ancestors)
 
         root = self.tmp / "node-cache-single"
         sub = root / "nested"

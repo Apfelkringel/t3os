@@ -294,6 +294,7 @@ class DesktopTests(unittest.TestCase):
                 ("--disable-gpu", "http://a/"),
                 ("--disable-vulkan", "http://a/"),
                 ("--enable-features=OtherFeature", "http://a/"),
+                ("--disable-features=Vulkan", "http://a/"),
                 ("--ozone-platform=headless", "http://a/"),
                 ("--version",),
             ):
