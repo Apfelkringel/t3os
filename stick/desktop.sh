@@ -52,7 +52,7 @@ COPYFILE_DISABLE=1 tar -C "$here/root" -cf - \
   usr/local/lib/t3os/desktop_mcp.py usr/local/lib/t3os/wait_button.py \
   usr/local/lib/t3os/x11_keyboard.py \
   usr/local/lib/t3os/agent-shell.sh usr/local/lib/t3os/screen-app etc/claude-code/managed-settings.json \
-  etc/environment.d/90-t3os-agent-shell.conf etc/profile.d/90-t3os-agent-shell.sh \
+  etc/environment.d/90-t3os-agent-shell.conf etc/environment.d/99-t3os-path.conf etc/profile.d/90-t3os-agent-shell.sh \
   etc/t3os/AGENTS.md etc/tmpfiles.d/t3os-spaces.conf etc/sysctl.d/90-t3os.conf |
   r 'set -o pipefail; sudo tar -C / --no-same-owner -xvf - 2>/dev/null | (cd / && sudo xargs -d "\n" chmod u=rwX,go=rX)'
 r 'sudo tee /usr/local/bin/t3os-doctor >/dev/null && sudo chmod 755 /usr/local/bin/t3os-doctor' <"$here/../bin/t3os-doctor"
@@ -112,6 +112,13 @@ r 'systemctl --user daemon-reload &&
    fi &&
    if ! systemctl --user show-environment | grep -q "^BASH_ENV="; then
      systemctl --user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh
+   fi &&
+   if [ -n "${HOME:-}" ]; then
+     cur_path=$(systemctl --user show-environment | sed -n "s/^PATH=//p" | head -n 1)
+     case ":$cur_path:" in
+       *":$HOME/.local/bin:"*) ;;
+       *) systemctl --user set-environment "PATH=$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$HOME/.local/share/vite-plus/bin:$HOME/.local/share/pnpm/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$HOME/.vite-plus/bin:${cur_path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}" ;;
+     esac
    fi &&
    wm_active=0 &&
    if systemctl --user -q is-active t3os-wm; then wm_active=1; fi &&

@@ -1261,7 +1261,7 @@ class UpdateTests(CommandTests):
                 self.assertTrue(race_lock.exists())
                 self.assertTrue(race_pack.exists())
 
-            # any_process_running detects npm install and node npm-cli.js invocations (while ignoring our own PID).
+            # Any_process_running detects npm install and node npm-cli.js invocations (while ignoring our own PID).
             for ps_out, expected in (
                 ("999999 npm install\n", True),
                 ("999999 node /usr/lib/node_modules/npm/bin/npm-cli.js install\n", True),
@@ -1270,6 +1270,95 @@ class UpdateTests(CommandTests):
             ):
                 with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
                     self.assertEqual(t3os.any_process_running(("npm", "npx")), expected, ps_out)
+
+    def test_clean_resolves_singleton_socket_symlinks_and_shorter_dead_browser_age(self):
+        short_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="t3w4-")
+        self.addCleanup(short_tmp.cleanup)
+        tmp_dir = Path(short_tmp.name)
+        home = self.tmp / "home-w4"
+        home.mkdir()
+        age_2h = time.time() - 7200
+        age_10m = time.time() - 600
+
+        # Dead profile with dangling SingletonSocket symlink (2h old) -> cleanable when /proc/net/unix is readable.
+        dangling_prof = tmp_dir / "playwright_chromiumdev_profile-dangling"
+        dangling_prof.mkdir()
+        dangling_link = dangling_prof / "SingletonSocket"
+        dangling_link.symlink_to(tmp_dir / "gone/SingletonSocket")
+        os.utime(dangling_link, (age_2h, age_2h), follow_symlinks=False)
+        os.utime(dangling_prof, (age_2h, age_2h))
+
+        # Dead profile pointing to an existing dead Unix socket (not in live_sockets) -> cleanable.
+        dead_sock_dir = tmp_dir / "com.google.Chrome.dead01"
+        dead_sock_dir.mkdir()
+        dead_sock = dead_sock_dir / "SingletonSocket"
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(str(dead_sock))
+        os.utime(dead_sock, (age_2h, age_2h), follow_symlinks=False)
+        os.utime(dead_sock_dir, (age_2h, age_2h))
+        dead_link_prof = tmp_dir / "playwright_chromiumdev_profile-deadsock"
+        dead_link_prof.mkdir()
+        dead_link = dead_link_prof / "SingletonSocket"
+        dead_link.symlink_to(dead_sock)
+        os.utime(dead_link, (age_2h, age_2h), follow_symlinks=False)
+        os.utime(dead_link_prof, (age_2h, age_2h))
+
+        # Live profile pointing to a live Unix socket -> MUST be kept.
+        live_sock_dir = tmp_dir / "com.google.Chrome.live01"
+        live_sock_dir.mkdir()
+        live_sock = live_sock_dir / "SingletonSocket"
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(str(live_sock))
+        os.utime(live_sock, (age_2h, age_2h), follow_symlinks=False)
+        os.utime(live_sock_dir, (age_2h, age_2h))
+        live_link_prof = tmp_dir / "playwright_chromiumdev_profile-livesock"
+        live_link_prof.mkdir()
+        live_link = live_link_prof / "SingletonSocket"
+        live_link.symlink_to(live_sock)
+        os.utime(live_link, (age_2h, age_2h), follow_symlinks=False)
+        os.utime(live_link_prof, (age_2h, age_2h))
+
+        # Unexpected non-socket target for SingletonSocket -> fail closed (MUST be kept).
+        reg_target = tmp_dir / "not-a-socket"
+        reg_target.write_text("keep")
+        weird_prof = tmp_dir / "playwright_chromiumdev_profile-weird"
+        weird_prof.mkdir()
+        weird_link = weird_prof / "SingletonSocket"
+        weird_link.symlink_to(reg_target)
+        os.utime(weird_link, (age_2h, age_2h), follow_symlinks=False)
+        os.utime(weird_prof, (age_2h, age_2h))
+
+        # Fresh dead Chrome dir (10m old) -> MUST be kept (< 1h).
+        fresh_chrome = tmp_dir / "com.google.Chrome.fresh01"
+        fresh_chrome.mkdir()
+        os.utime(fresh_chrome, (age_10m, age_10m))
+
+        # Recent test artifact dirs (2h old) -> MUST be kept (24h threshold).
+        recent_pytest = tmp_dir / "pytest-of-recent"
+        recent_pytest.mkdir()
+        os.utime(recent_pytest, (age_2h, age_2h))
+        recent_art = tmp_dir / "playwright-artifacts-recent"
+        recent_art.mkdir()
+        os.utime(recent_art, (age_2h, age_2h))
+
+        # Fail closed when live_unix_sockets() is unavailable (None): even dangling SingletonSocket stays.
+        with mock.patch.object(t3os, "live_unix_sockets", return_value=None):
+            self.assertTrue(t3os.dir_has_live_socket(dangling_prof))
+
+        live_set = {str(live_sock), os.path.realpath(str(live_sock))}
+        with mock.patch.dict(os.environ, {"T3CODE_HOME": str(home / ".t3")}), \
+                mock.patch.object(t3os, "CLEAN_TMP", tmp_dir), \
+                mock.patch.object(t3os.Path, "home", return_value=home), \
+                mock.patch.object(t3os, "open_user_paths", return_value=[]), \
+                mock.patch.object(t3os, "live_unix_sockets", return_value=live_set), \
+                mock.patch.object(t3os, "git_is_running", return_value=False):
+            code, out = self.run_command("clean", "--apply")
+            self.assertEqual(code, 0, out)
+            self.assertIn("Removed 3 item(s)", out)
+            for gone in (dangling_prof, dead_link_prof, dead_sock_dir):
+                self.assertFalse(gone.exists(), gone)
+            for kept in (live_sock_dir, live_link_prof, weird_prof, fresh_chrome, recent_pytest, recent_art):
+                self.assertTrue(kept.exists(), kept)
 
     def test_clean_reclaims_chrome_files_and_node_cache_files_safely(self):
         short_tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="t3w3-")
@@ -1376,7 +1465,11 @@ class UpdateTests(CommandTests):
                 if self.path == "/json/version":
                     body = json.dumps({"Browser": "Chrome/159.0", "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/browser/1"}).encode()
                 elif self.path == "/json/list":
-                    body = json.dumps([{"id": "1"}, {"id": "2"}]).encode()
+                    body = json.dumps([
+                        {"id": "1", "type": "page"},
+                        {"id": "2", "type": "page"},
+                        {"id": "3", "type": "browser_ui"},
+                    ]).encode()
                 else:
                     self.send_response(404)
                     self.end_headers()

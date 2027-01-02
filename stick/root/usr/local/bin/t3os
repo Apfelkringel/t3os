@@ -73,19 +73,22 @@ RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 BROWSER_UNIT = "t3os-browser.service"
 BROWSER_CDP_URL = "http://127.0.0.1:9222"
 CLEAN_TMP = Path("/tmp")
-CLEAN_PREFIXES = (
-    "pytest-of-",
-    "playwright-artifacts-",
-    "playwright-download-",
+CLEAN_DEAD_BROWSER_PREFIXES = (
     "playwright_chromiumdev_profile-",
     "playwright_firefoxdev_profile-",
     "playwright_webkitdev_profile-",
-    "playwright-transform-cache-",
     "puppeteer_dev_profile-",
     ".org.chromium.",
     "org.chromium.Chromium.",
     "com.google.Chrome.",
+)
+CLEAN_PREFIXES = (
+    "pytest-of-",
+    "playwright-artifacts-",
+    "playwright-download-",
+    "playwright-transform-cache-",
     "t3os-doctor-",
+    *CLEAN_DEAD_BROWSER_PREFIXES,
 )
 CLEAN_FILE_PREFIXES = (
     ".com.google.Chrome.",
@@ -97,6 +100,7 @@ CLEAN_SKIP_DIRS = frozenset({
     "DerivedData", "Pods", "vendor", "site-packages",
 })
 CLEAN_MIN_TMP_AGE_S = 86400
+CLEAN_MIN_DEAD_BROWSER_AGE_S = 3600
 CLEAN_MIN_NODE_CACHE_AGE_S = 172800
 CLEAN_MIN_PACK_AGE_S = 3600
 CLEAN_MIN_LOCK_AGE_S = 300
@@ -1402,7 +1406,8 @@ def browser_status(_: argparse.Namespace) -> None:
     try:
         pages = cdp_json("/json/list", timeout=2.0)
         if isinstance(pages, list):
-            tabs = f"  tabs={len(pages)}"
+            page_count = sum(1 for p in pages if isinstance(p, dict) and p.get("type") == "page")
+            tabs = f"  tabs={page_count}"
     except (OSError, ValueError):
         pass
     browser_name = info_data.get("Browser", "Chrome")
@@ -1542,6 +1547,31 @@ def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> boo
                 except OSError:
                     return True
                 if entry.name == "SingletonSocket" and stat.S_ISLNK(st.st_mode):
+                    if live_sockets is None:
+                        return True
+                    try:
+                        raw_target = os.readlink(entry.path)
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        return True
+                    norm_target = os.path.normpath(
+                        raw_target if os.path.isabs(raw_target) else os.path.join(str(folder), raw_target)
+                    )
+                    try:
+                        real_target = os.path.realpath(entry.path)
+                    except OSError:
+                        return True
+                    if norm_target in live_sockets or real_target in live_sockets:
+                        return True
+                    try:
+                        target_st = os.lstat(real_target)
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        return True
+                    if stat.S_ISSOCK(target_st.st_mode):
+                        continue
                     return True
                 if not stat.S_ISSOCK(st.st_mode):
                     continue
@@ -1562,8 +1592,17 @@ def dir_has_live_socket(folder: Path, live_sockets: Optional[set] = None) -> boo
     return False
 
 
+def tmp_min_age(name: str, min_tmp_age_s: float = CLEAN_MIN_TMP_AGE_S,
+                min_dead_browser_age_s: float = CLEAN_MIN_DEAD_BROWSER_AGE_S) -> float:
+    """Dead ephemeral browser sockets/profiles expire sooner than test artifacts."""
+    if any(name.startswith(p) for p in CLEAN_DEAD_BROWSER_PREFIXES + CLEAN_FILE_PREFIXES):
+        return min(min_tmp_age_s, min_dead_browser_age_s)
+    return min_tmp_age_s
+
+
 def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = None,
                      min_tmp_age_s: float = CLEAN_MIN_TMP_AGE_S,
+                     min_dead_browser_age_s: float = CLEAN_MIN_DEAD_BROWSER_AGE_S,
                      min_node_cache_age_s: float = CLEAN_MIN_NODE_CACHE_AGE_S,
                      min_pack_age_s: float = CLEAN_MIN_PACK_AGE_S,
                      min_lock_age_s: float = CLEAN_MIN_LOCK_AGE_S) -> List[Tuple[str, Path, int]]:
@@ -1588,15 +1627,16 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                     continue
                 if st.st_uid != uid:
                     continue
+                entry_min_age = tmp_min_age(entry.name, min_tmp_age_s, min_dead_browser_age_s)
                 if stat.S_ISDIR(st.st_mode) and is_dir_prefix:
                     if dir_has_live_socket(target, live_sockets):
                         continue
                     size, latest = path_size_and_latest_mtime(target)
-                    if now - latest < min_tmp_age_s or path_is_held(target, held):
+                    if now - latest < entry_min_age or path_is_held(target, held):
                         continue
                     items.append(("tmp", target, size))
                 elif stat.S_ISREG(st.st_mode) and is_file_prefix:
-                    if now - st.st_mtime < min_tmp_age_s or str(target) in held_set:
+                    if now - st.st_mtime < entry_min_age or str(target) in held_set:
                         continue
                     items.append(("tmp-file", target, st.st_size))
         node_cache = tmp_dir / "node-compile-cache"
@@ -1755,7 +1795,7 @@ def clean(args: argparse.Namespace) -> None:
                     print(f"Skipped {path}: live Unix socket")
                     skipped += 1
                     continue
-                min_age = CLEAN_MIN_NODE_CACHE_AGE_S if kind == "node-cache" else CLEAN_MIN_TMP_AGE_S
+                min_age = CLEAN_MIN_NODE_CACHE_AGE_S if kind == "node-cache" else tmp_min_age(path.name)
                 _, latest = path_size_and_latest_mtime(path)
                 if now - latest < min_age:
                     print(f"Skipped {path}: modified recently")
@@ -1815,7 +1855,7 @@ def clean(args: argparse.Namespace) -> None:
                     print(f"Skipped {path}: no longer an owned regular file")
                     skipped += 1
                     continue
-                if now - st.st_mtime < CLEAN_MIN_TMP_AGE_S:
+                if now - st.st_mtime < tmp_min_age(path.name):
                     print(f"Skipped {path}: modified recently")
                     skipped += 1
                     continue

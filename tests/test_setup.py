@@ -1110,6 +1110,44 @@ openbox() {
                 self.assertEqual(result.returncode, rc, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), expected, result.stderr)
 
+    def test_desktop_updates_user_manager_path_only_when_local_bin_is_missing(self):
+        script = (STICK / "desktop.sh").read_text()
+        restart_fn = script[script.index("restart() {\n"):script.index("\n# Setup adds the user")]
+        refresh = script[script.index("r 'systemctl --user daemon-reload &&\n"):script.index("\n# Tailscale would")]
+        mocks = r"""
+set -euo pipefail
+r() { (eval "$1"); }
+systemctl() {
+    case "$*" in
+        "--user -q is-active t3os-wm") return 1 ;;
+        "--user -q is-active dbus") return 1 ;;
+        "--user show-environment")
+            printf 'BASH_ENV=/usr/local/lib/t3os/agent-shell.sh\nPATH=%s\n' "$mgr_path" ;;
+        "--user set-environment PATH="*) echo "set-env:${3#PATH=}" ;;
+        "--user enable --now "*|"--user restart "*|"--user daemon-reload") ;;
+        *) return 1 ;;
+    esac
+}
+t3os-space() { shift; "$@"; }
+xdpyinfo() { echo "  dimensions:    1440x900 pixels"; }
+"""
+        missing = subprocess.run(
+            ["bash", "-c", mocks + restart_fn + "\n" + refresh],
+            env={"HOME": "/home/tester", "mgr_path": "/usr/bin:/bin", "FORCE": "1"},
+            text=True, capture_output=True,
+        )
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertIn("set-env:/home/tester/.local/bin:", missing.stdout)
+        self.assertTrue(missing.stdout.strip().endswith(":/usr/bin:/bin"))
+
+        present = subprocess.run(
+            ["bash", "-c", mocks + restart_fn + "\n" + refresh],
+            env={"HOME": "/home/tester", "mgr_path": "/home/tester/.local/bin:/usr/bin", "FORCE": "1"},
+            text=True, capture_output=True,
+        )
+        self.assertEqual(present.returncode, 0, present.stderr)
+        self.assertEqual(present.stdout.strip(), "")
+
 
 class GitHubSetupTests(unittest.TestCase):
     def test_final_checks_fail_without_a_login_or_the_authentication_message(self):

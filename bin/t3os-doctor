@@ -74,6 +74,7 @@ HISTORY = Path("/var/lib/t3os/history.jsonl")
 SPACES_SOCK = "/tmp/t3os-spaces/ctl.sock"
 AGENT_SHELL = "/usr/local/lib/t3os/agent-shell.sh"
 AGENT_ENV_DROPIN = Path("/etc/environment.d/90-t3os-agent-shell.conf")
+PATH_ENV_DROPIN = Path("/etc/environment.d/99-t3os-path.conf")
 AGENT_PROFILE_DROPIN = Path("/etc/profile.d/90-t3os-agent-shell.sh")
 DESKTOP_MCP = "/usr/local/lib/t3os/desktop_mcp.py"
 CLAUDE_MANAGED = Path("/etc/claude-code")
@@ -757,6 +758,29 @@ def shell_plain_path(box: Box) -> Result:
     return (FAIL, "not on the plain ssh PATH: " + ", ".join(missing)) if missing else (OK, "")
 
 
+@check("shell", "service-path", linux_only=True)
+def shell_service_path(box: Box) -> Result:
+    if not MANIFEST.is_file():
+        return SKIP, "no t3os manifest"
+    local_bin = str(box.home / ".local/bin")
+    dropin_lines = [line.strip() for line in read(PATH_ENV_DROPIN).splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")]
+    has_dropin = any(line.startswith("PATH=") and ".local/bin" in line for line in dropin_lines)
+    rc, out, _ = run(["systemctl", "--user", "show-environment"], env=box.env)
+    mgr_path = next((line.split("=", 1)[1] for line in out.splitlines() if line.startswith("PATH=")), "") if rc == 0 else ""
+    t3_path = next((e.split("=", 1)[1] for e in box.t3_env if e.startswith("PATH=")), "")
+    issues = []
+    if not has_dropin:
+        issues.append(f"user-service PATH drop-in missing ({PATH_ENV_DROPIN})")
+    if rc == 0 and local_bin not in mgr_path.split(":"):
+        issues.append("systemd --user PATH lacks ~/.local/bin (run stick/desktop.sh or restart user manager)")
+    elif box.t3_env and local_bin not in t3_path.split(":"):
+        issues.append("T3 server PATH lacks ~/.local/bin yet (restart t3code.service)")
+    if issues:
+        return WARN, "; ".join(issues)
+    return OK, "systemd --user and T3 server include ~/.local/bin"
+
+
 @check("shell", "node")
 def shell_node(box: Box) -> Result:
     node = box.which("node")
@@ -1353,6 +1377,13 @@ def jobs_user_services(box: Box) -> Result:
     if rc == 0 and state == "running":
         return OK, "linger, user manager running"
     if state == "degraded":
+        frc, fout, _ = run(["systemctl", "--user", "list-units", "--state=failed", "--no-legend", "--plain", "--no-pager"],
+                           env=box.env, timeout=5)
+        failed = [line.split(None, 1)[0] for line in fout.splitlines() if line.strip()] if frc == 0 else []
+        if failed:
+            shown = ", ".join(failed[:3])
+            extra = f" (+{len(failed) - 3} more)" if len(failed) > 3 else ""
+            return WARN, f"user manager degraded (failed: {shown}{extra})"
         return WARN, "user manager degraded: check systemctl --user --failed"
     return FAIL, f"user manager is {state or 'unreachable'}"
 
@@ -1483,18 +1514,39 @@ def limits_disk(box: Box) -> Result:
 TMP_DIR = Path("/tmp")
 TMP_WARN_BYTES = 8 * 2**30
 TMP_WARN_ENTRIES = 10000
+TMP_CLEAN_PREFIXES = (
+    "pytest-of-",
+    "playwright-artifacts-",
+    "playwright-download-",
+    "playwright_chromiumdev_profile-",
+    "playwright_firefoxdev_profile-",
+    "playwright_webkitdev_profile-",
+    "playwright-transform-cache-",
+    "puppeteer_dev_profile-",
+    ".org.chromium.",
+    "org.chromium.Chromium.",
+    "com.google.Chrome.",
+    ".com.google.Chrome.",
+    ".org.chromium.Chromium.",
+    "t3os-doctor-",
+)
 
 
-def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, bool, bool]:
-    """Count top-level entries and bounded same-filesystem bytes under /tmp without following symlinks."""
+def is_cleanable_tmp_entry(name: str) -> bool:
+    return name == "node-compile-cache" or any(name.startswith(p) for p in TMP_CLEAN_PREFIXES)
+
+
+def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, int, bool, bool]:
+    """Count top-level entries, cleanable entries, and bounded same-filesystem bytes under /tmp."""
     try:
         root_st = root.lstat()
     except OSError:
-        return 0, 0, False, False
+        return 0, 0, 0, False, False
     if not stat.S_ISDIR(root_st.st_mode):
-        return 0, 0, False, False
+        return 0, 0, 0, False, False
     root_dev = root_st.st_dev
     entries = 0
+    cleanable = 0
     total = 0
     hit_limit = False
     timed_out = False
@@ -1503,6 +1555,8 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, bool, bool
     with contextlib.suppress(OSError), os.scandir(root) as it:
         for entry in it:
             entries += 1
+            if is_cleanable_tmp_entry(entry.name):
+                cleanable += 1
             if entries % 512 == 0 and time.monotonic() > deadline:
                 timed_out = True
                 break
@@ -1546,7 +1600,7 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, bool, bool
                         break
         if hit_limit or timed_out:
             break
-    return entries, total, hit_limit, timed_out
+    return entries, cleanable, total, hit_limit, timed_out
 
 
 @check("limits", "tmp", linux_only=True)
@@ -1556,9 +1610,14 @@ def limits_tmp(box: Box) -> Result:
         return WARN, "cannot read /tmp filesystem"
     if fs == "tmpfs":
         return WARN, f"/tmp is tmpfs ({gb(shutil.disk_usage('/tmp').total)} of RAM): agents fill it"
-    entries, total, hit_limit, timed_out = tmp_usage(TMP_DIR)
+    entries, cleanable, total, hit_limit, timed_out = tmp_usage(TMP_DIR)
     if total >= TMP_WARN_BYTES or entries >= TMP_WARN_ENTRIES:
         size_note = f"{gb(total)}+" if (hit_limit or timed_out) else gb(total)
+        other = entries - cleanable
+        if cleanable == 0:
+            return WARN, f"{fs}, /tmp has {entries} entries ({size_note}, outside t3os clean prefixes); inspect /tmp"
+        if other > 0:
+            return WARN, f"{fs}, /tmp has {entries} entries ({size_note}; {cleanable} browser/test scratch, {other} other); run: t3os clean or inspect /tmp"
         return WARN, f"{fs}, /tmp has {entries} entries ({size_note}); run: t3os clean"
     if timed_out:
         return WARN, f"{fs}, /tmp scan timed out ({entries} entries, {gb(total)}+ scanned); inspect /tmp or run: t3os clean"

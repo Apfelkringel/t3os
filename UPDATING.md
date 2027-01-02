@@ -133,15 +133,22 @@ even if older release notes say to look in `managed_config.toml`.
   `sudo systemctl reload-or-restart systemd-resolved`, `sudo systemctl restart systemd-journald`
   and `sudo systemctl enable --now t3os-zswap.service`. Check `resolvectl query github.com`,
   `cat /sys/module/zswap/parameters/enabled` (`Y`) and `t3os doctor`.
-- **Antigravity (Gemini) integration.** Install `etc/environment.d/90-t3os-agent-shell.conf`
+- **Antigravity (Gemini) integration and user-service PATH.** Install
+  `etc/environment.d/90-t3os-agent-shell.conf`, `etc/environment.d/99-t3os-path.conf`
   and `etc/profile.d/90-t3os-agent-shell.sh`, and if `BASH_ENV` is not already set in the
   user manager, run
   `systemctl --user show-environment | grep -q '^BASH_ENV=' || systemctl --user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh`.
+  If `~/.local/bin` is not yet in `systemctl --user show-environment`'s `PATH`, prepend the
+  user dev-tool directories (`~/.local/bin`, `~/.cargo/bin`, `~/go/bin`,
+  `~/.local/share/vite-plus/bin`, `~/.local/share/pnpm/bin`, `~/.bun/bin`,
+  `~/.opencode/bin`, `~/.vite-plus/bin`) with `systemctl --user set-environment` so
+  new user services find `node`, `pnpm`, `bun`, `uv`, `claude`, `codex` and `t3` without a
+  login shell (`t3code.service` picks it up on its next restart).
   If `~/.gemini/config` exists, register `desktop` in `~/.gemini/config/mcp_config.json`
   (preserving other servers) and link `~/.gemini/config/plugins/t3os-box/rules/AGENTS.md`
   to `/etc/t3os/AGENTS.md` (and into `$T3CODE_HOME/userdata/providers/antigravity/*/config/plugins/t3os-box`,
   defaulting `T3CODE_HOME` to `~/.t3`). `stick/desktop.sh` does this automatically. Check
-  `t3os doctor` (`screen.desktop-mcp`, `screen.agent-shell` and `manifest.linked`).
+  `t3os doctor` (`shell.service-path`, `screen.desktop-mcp`, `screen.agent-shell` and `manifest.linked`).
 - **Wi-Fi power save, SSH tuning and persistent CDP browser.** Install
   `etc/modprobe.d/90-t3os-iwlwifi.conf`, `etc/ssh/sshd_config.d/10-t3os-tuning.conf`, and
   `etc/systemd/user/t3os-browser.service`. Check `sudo sshd -t` before `sudo systemctl reload ssh`.

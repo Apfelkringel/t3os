@@ -237,3 +237,34 @@ class AgentShellTests(unittest.TestCase):
                 text=True, stdin=subprocess.DEVNULL,
             ).strip()
             self.assertEqual(out_env, ":101")
+
+    def test_user_service_path_dropin_sorts_after_system_environment_and_prepends_tools(self):
+        dropin = ROOT / "etc/environment.d/99-t3os-path.conf"
+        self.assertGreater(dropin.name, "99-environment.conf")
+        lines = [line.strip() for line in dropin.read_text().splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("PATH="))
+        for expected in ("${HOME}/.local/bin", "${HOME}/.local/share/vite-plus/bin", "${HOME}/.bun/bin", "${HOME}/.cargo/bin"):
+            self.assertIn(expected, lines[0])
+        expanded = subprocess.check_output(
+            ["sh", "-ec", f'{lines[0]}; printf "%s" "$PATH"'],
+            env={"HOME": "/home/tester", "PATH": "/usr/bin:/bin"}, text=True,
+        )
+        parts = expanded.split(":")
+        self.assertEqual(parts[0], "/home/tester/.local/bin")
+        self.assertIn("/home/tester/.local/share/vite-plus/bin", parts)
+        self.assertEqual(parts[-2:], ["/usr/bin", "/bin"])
+        gen = Path("/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator")
+        if gen.is_file():
+            with tempfile.TemporaryDirectory() as tmp:
+                env_dir = Path(tmp, "environment.d")
+                env_dir.mkdir()
+                (env_dir / dropin.name).write_text(dropin.read_text())
+                out = subprocess.check_output(
+                    [str(gen)],
+                    env={"HOME": "/home/tester", "PATH": "/usr/bin:/bin", "XDG_CONFIG_HOME": tmp},
+                    text=True,
+                )
+                gen_path = next(line.split("=", 1)[1] for line in out.splitlines() if line.startswith("PATH="))
+                self.assertTrue(gen_path.startswith("/home/tester/.local/bin:"), gen_path)

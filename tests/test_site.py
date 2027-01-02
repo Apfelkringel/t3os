@@ -44,7 +44,7 @@ class SiteTests(unittest.TestCase):
         aside = re.search(r'<aside\b([^>]*)class="fork-note"([^>]*)>(.*?)</aside>', before_main, re.S)
         self.assertIsNotNone(aside)
         aside_attrs = f"{aside.group(1)} {aside.group(2)}"
-        hidden_re = r'(?:^|\s)(?:hidden\b|aria-hidden\s*=\s*"true")|display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?(?:\s|;|"|$)'
+        hidden_re = r'(?:^|\s)(?:hidden\b|aria-hidden\s*=\s*"true")|display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?(?:\s*!\s*important)?(?:\s|;|"|$)'
         self.assertIsNone(re.search(hidden_re, aside_attrs, re.I))
         for css_block in re.findall(r'(?:\.fork-note|\.start)[^{]*\{([^}]*)\}', PAGE, re.S):
             self.assertIsNone(re.search(hidden_re, css_block, re.I))
@@ -58,6 +58,8 @@ class SiteTests(unittest.TestCase):
         start_match = re.search(r'<section\b([^>]*)class="start"([^>]*)>(.*)$', before_open, re.S)
         self.assertIsNotNone(start_match)
         self.assertIsNone(re.search(hidden_re, f"{start_match.group(1)} {start_match.group(2)}", re.I))
+        for p_attrs in re.findall(r'<p\b([^>]*)>', start_match.group(3), re.I):
+            self.assertIsNone(re.search(hidden_re, p_attrs, re.I))
         start_text = words(start_match.group(3))
         self.assertIn("Unofficial fork (Apfelkringel/t3os, edition branch).", start_text)
         self.assertIn('href="https://github.com/Apfelkringel/t3os/tree/edition"', PAGE)

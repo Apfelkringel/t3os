@@ -551,18 +551,32 @@ class DiskMountTests(unittest.TestCase):
         box.linux = True
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
-            (root / "big.bin").write_bytes(b"x" * 2048)
+            (root / "secret-proj-big.bin").write_bytes(b"x" * 2048)
             with mock.patch.object(doctor, "TMP_DIR", root), \
                     mock.patch.object(doctor, "run", return_value=(0, "ext4 /tmp\n", "")):
                 with mock.patch.object(doctor, "TMP_WARN_BYTES", 1024):
                     status, detail = doctor.limits_tmp(box)
                     self.assertEqual(status, doctor.WARN)
-                    self.assertIn("t3os clean", detail)
+                    self.assertIn("outside t3os clean prefixes", detail)
+                    self.assertNotIn("secret-proj", detail)
                 with mock.patch.object(doctor, "TMP_WARN_BYTES", 10**9), \
                         mock.patch.object(doctor, "TMP_WARN_ENTRIES", 1):
                     status, detail = doctor.limits_tmp(box)
                     self.assertEqual(status, doctor.WARN)
                     self.assertIn("1 entries", detail)
+                (root / "com.google.Chrome.abc123").mkdir()
+                with mock.patch.object(doctor, "TMP_WARN_BYTES", 1024):
+                    status, detail = doctor.limits_tmp(box)
+                    self.assertEqual(status, doctor.WARN)
+                    self.assertIn("1 browser/test scratch, 1 other", detail)
+                    self.assertIn("run: t3os clean or inspect /tmp", detail)
+                (root / "secret-proj-big.bin").unlink()
+                (root / "com.google.Chrome.abc123/blob").write_bytes(b"z" * 2048)
+                with mock.patch.object(doctor, "TMP_WARN_BYTES", 1024):
+                    status, detail = doctor.limits_tmp(box)
+                    self.assertEqual(status, doctor.WARN)
+                    self.assertIn("run: t3os clean", detail)
+                    self.assertNotIn("other", detail)
             (root / "sub").mkdir()
             (root / "sub/file.bin").write_bytes(b"y" * 16)
             with mock.patch.object(doctor, "TMP_DIR", root), \
@@ -600,6 +614,32 @@ class ShellTests(unittest.TestCase):
             self.assertEqual(doctor.shell_node(box), (doctor.OK, "v22.0.0"))
 
 
+    def test_shell_service_path_checks_dropin_and_live_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            manifest = home / "AGENTS.md"
+            dropin = home / "99-t3os-path.conf"
+            box = mock.Mock(home=home, env={}, t3_env=[])
+            with mock.patch.object(doctor, "MANIFEST", manifest), \
+                    mock.patch.object(doctor, "PATH_ENV_DROPIN", dropin):
+                self.assertEqual(doctor.shell_service_path(box)[0], doctor.SKIP)
+                manifest.write_text("# t3os\n")
+                with mock.patch.object(doctor, "run", return_value=(0, "PATH=/usr/bin:/bin\n", "")):
+                    status, detail = doctor.shell_service_path(box)
+                    self.assertEqual(status, doctor.WARN)
+                    self.assertIn("drop-in missing", detail)
+                    self.assertIn("systemd --user PATH lacks ~/.local/bin", detail)
+                dropin.write_text("PATH=${HOME}/.local/bin:${PATH}\n")
+                box.t3_env = ["PATH=/usr/bin:/bin"]
+                with mock.patch.object(doctor, "run", return_value=(0, f"PATH={home}/.local/bin:/usr/bin\n", "")):
+                    status, detail = doctor.shell_service_path(box)
+                    self.assertEqual(status, doctor.WARN)
+                    self.assertIn("restart t3code.service", detail)
+                box.t3_env = [f"PATH={home}/.local/bin:/usr/bin"]
+                with mock.patch.object(doctor, "run", return_value=(0, f"PATH={home}/.local/bin:/usr/bin\n", "")):
+                    self.assertEqual(doctor.shell_service_path(box)[0], doctor.OK)
+
+
 class ScreenControlTests(unittest.TestCase):
     def test_mac_needs_at_least_one_approved_app(self):
         for data, expected in (([], doctor.WARN), (None, doctor.WARN), ([""], doctor.WARN), (["app.id"], doctor.OK)):
@@ -628,6 +668,12 @@ class ScreenControlTests(unittest.TestCase):
             status, detail = doctor.jobs_user_services(box)
         self.assertEqual(status, doctor.WARN)
         self.assertIn("degraded", detail)
+        failed_out = "a.service loaded failed failed A\nb.service loaded failed failed B\nc.service loaded failed failed C\nd.service loaded failed failed D\n"
+        with mock.patch.object(Path, "exists", return_value=True), \
+                mock.patch.object(doctor, "run", side_effect=[(1, "degraded\n", ""), (0, failed_out, "")]):
+            status, detail = doctor.jobs_user_services(box)
+        self.assertEqual(status, doctor.WARN)
+        self.assertEqual(detail, "user manager degraded (failed: a.service, b.service, c.service (+1 more))")
 
     def test_t3os_needs_the_commands_the_desktop_server_runs(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "MANIFEST", Path(tmp, "AGENTS.md")):
