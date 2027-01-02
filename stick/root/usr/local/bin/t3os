@@ -1696,6 +1696,14 @@ def any_process_running(names: Tuple[str, ...]) -> bool:
                         expanded = tok[2:].split()
                     argv = expanded + argv[1:]
                     continue
+                if tok.startswith("--split-string="):
+                    payload = tok.partition("=")[2]
+                    try:
+                        expanded = shlex.split(payload)
+                    except ValueError:
+                        expanded = payload.split()
+                    argv = expanded + argv[1:]
+                    continue
                 if tok.startswith("-") or "=" in tok:
                     argv = argv[1:]
                     continue

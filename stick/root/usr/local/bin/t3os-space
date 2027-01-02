@@ -691,7 +691,11 @@ def main() -> None:
     if cmd == "daemon":
         daemon()
     elif cmd == "list":
-        for n, label in live().items():
+        try:
+            items = live().items()
+        except (OSError, ValueError) as e:
+            sys.exit(f"t3os-space list: {e}")
+        for n, label in items:
             print(f"{n}\t{display(int(n))}\t{port(int(n))}\t{label}")
     elif cmd == "when-idle" and len(sys.argv) > 2:
         deadline = time.monotonic() + 10.0
@@ -738,8 +742,15 @@ def main() -> None:
               item("Browser", "gtk-launch t3os-chrome"), item("Terminal", "xterm"),
               "</openbox_pipe_menu>", sep="\n")
     elif cmd == "hold":
-        with connect(timeout=60.0) as conn:
-            reply = request(conn, {"op": "create", "label": "manual test"})
+        try:
+            conn = connect(timeout=60.0)
+        except OSError as e:
+            sys.exit(f"t3os-space hold: {e}")
+        with conn:
+            try:
+                reply = request(conn, {"op": "create", "label": "manual test"})
+            except (OSError, ValueError) as e:
+                sys.exit(f"t3os-space hold: {e}")
             if "error" in reply:
                 sys.exit(reply["error"])
             conn.settimeout(None)

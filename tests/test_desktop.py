@@ -227,6 +227,15 @@ class DesktopTests(unittest.TestCase):
 
             with mock.patch.object(space, "DIR", tmp), \
                     mock.patch.object(space, "SOCK", sock_path), \
+                    mock.patch.object(space, "connect", side_effect=TimeoutError("stalled")):
+                for subcmd in ("list", "hold"):
+                    with self.subTest(subcmd=subcmd), mock.patch.object(sys, "argv", ["t3os-space", subcmd]):
+                        with self.assertRaises(SystemExit) as stopped:
+                            space.main()
+                        self.assertIn(f"t3os-space {subcmd}:", str(stopped.exception))
+
+            with mock.patch.object(space, "DIR", tmp), \
+                    mock.patch.object(space, "SOCK", sock_path), \
                     mock.patch.object(space, "connect"), \
                     mock.patch.object(space, "request", side_effect=TimeoutError("stalled")), \
                     mock.patch.object(sys, "argv", ["t3os-space", "when-idle", "true"]):

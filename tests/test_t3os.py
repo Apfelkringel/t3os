@@ -1375,6 +1375,8 @@ class UpdateTests(CommandTests):
                 (("npm", "npx", "vp"), "999999 node -e 'console.log(\"npm\")'\n", False),
                 (("uv", "uvx"), "999999 /home/octocat/.local/bin/uv sync\n", True),
                 (("uv", "uvx"), "999999 /usr/bin/env -S 'node -r x uv-cli.js'\n", True),
+                (("uv", "uvx"), "999999 /usr/bin/env --split-string=node -r x uv-cli.js\n", True),
+                (("uv", "uvx"), "999999 /usr/bin/env '--split-string=node -r x uv-cli.js'\n", True),
                 (("uv", "uvx"), "999999 /usr/bin/env -u DEBUG python3.14 -m uv pip install foo\n", True),
                 (("uv", "uvx"), "999999 python3.14t -m uv sync\n", True),
                 (("uv", "uvx"), "999999 python3 -muv.cli sync\n", True),
