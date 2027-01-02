@@ -1779,14 +1779,17 @@ def build_held_ancestors(held: List[str]) -> set:
     ancestors = set()
     sep = os.sep
     for raw in held:
-        ancestors.add(raw)
-        idx = raw.rfind(sep)
-        while idx > 0:
-            parent = raw[:idx]
-            if parent in ancestors:
-                break
-            ancestors.add(parent)
-            idx = parent.rfind(sep)
+        for candidate in (raw, os.path.normpath(raw)):
+            if candidate in ancestors:
+                continue
+            ancestors.add(candidate)
+            idx = candidate.rfind(sep)
+            while idx > 0:
+                parent = candidate[:idx]
+                if parent in ancestors:
+                    break
+                ancestors.add(parent)
+                idx = parent.rfind(sep)
     return ancestors
 
 

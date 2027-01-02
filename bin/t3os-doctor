@@ -478,9 +478,7 @@ def boot_tailscale(box: Box) -> Result:
     name = me.get("DNSName", "").rstrip(".")
     operator_note = ""
     box_user = getattr(box, "user", None)
-    user_name = getattr(box_user, "pw_name", "") if box_user is not None else ""
-    user_uid = getattr(box_user, "pw_uid", 0) if box_user is not None else 0
-    if box.linux and user_name and user_uid != 0:
+    if box.linux and box_user is not None and box_user.pw_name and box_user.pw_uid != 0:
         prc, pout, _ = run([real_cli, "debug", "prefs"], env=box.env)
         if prc == 0:
             try:
@@ -491,7 +489,7 @@ def boot_tailscale(box: Box) -> Result:
                 op = prefs["OperatorUser"] or ""
                 if not op:
                     operator_note = "Tailscale operator is not set (run: sudo tailscale set --operator=$USER)"
-                elif op != user_name:
+                elif op != box_user.pw_name:
                     operator_note = "Tailscale operator does not match current user (run: sudo tailscale set --operator=$USER)"
     expiry = me.get("KeyExpiry")
     if expiry in (None, ""):
@@ -740,10 +738,12 @@ def tools_python(box: Box) -> Result:
     if not python:
         return FAIL, "no python3"
     probe_code = (
-        "import json\n"
+        "import importlib.util, json\n"
         "missing = []\n"
         "try:\n"
         "    import pip\n"
+        "    if not getattr(pip, '__file__', None) or importlib.util.find_spec('pip.__main__') is None:\n"
+        "        missing.append('pip')\n"
         "except Exception:\n"
         "    missing.append('pip')\n"
         "try:\n"
@@ -753,12 +753,10 @@ def tools_python(box: Box) -> Result:
         "print(json.dumps(missing))\n"
     )
     rc, out, _ = run([python, "-c", probe_code], env=box.env)
-    if rc != 0:
-        return WARN, "python3 failed to check pip and venv"
     try:
-        missing = json.loads(out)
+        missing = json.loads(out) if rc == 0 else None
     except ValueError:
-        return WARN, "python3 failed to check pip and venv"
+        missing = None
     if not isinstance(missing, list):
         return WARN, "python3 failed to check pip and venv"
     return (WARN, "python3 has no " + " or ".join(str(m) for m in missing)) if missing else (OK, "pip and venv")

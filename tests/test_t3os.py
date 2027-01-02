@@ -2063,6 +2063,7 @@ class UpdateTests(CommandTests):
                 t3os.path_is_held(Path(target), held),
                 target,
             )
+        self.assertIn("/tmp/x/y", ancestors)
 
         root = self.tmp / "node-cache-single"
         sub = root / "nested"
@@ -2079,12 +2080,18 @@ class UpdateTests(CommandTests):
         f_nested = sub / "fresh.cache"
         f_nested.write_bytes(b"c" * 80)
         os.utime(f_nested, (fresh_t, fresh_t))
+        f_nested_old = sub / "old_nested.cache"
+        f_nested_old.write_bytes(b"d" * 60)
+        os.utime(f_nested_old, (old_t, old_t))
+        expected_stats = [p.lstat() for p in (root, sub, f_old, f_held, f_nested, f_nested_old)]
+        expected_total = sum(st.st_size for st in expected_stats)
+        expected_latest = max(st.st_mtime for st in expected_stats)
         total, latest, stale_bytes, stale_files = t3os.scan_dir_stats(
             root, uid=os.getuid(), stale_before=now - 3 * 86400, held_set={str(f_held)}
         )
-        ref_total, ref_latest = t3os.path_size_and_latest_mtime(root)
-        self.assertEqual((total, latest), (ref_total, ref_latest))
+        self.assertEqual((total, latest), (expected_total, expected_latest))
         self.assertEqual((stale_bytes, stale_files), (120, 1))
+        self.assertEqual(t3os.path_size_and_latest_mtime(f_old), (120, f_old.lstat().st_mtime))
 
         for argv, attrs in (
             (["update", "--notice"], {"verb": "update", "action": "show", "text": None, "notice": True, "run": t3os.update}),
@@ -2100,6 +2107,9 @@ class UpdateTests(CommandTests):
             parsed = t3os.parse(argv)
             for k, v in attrs.items():
                 self.assertEqual(getattr(parsed, k), v, (argv, k))
+        with self.assertRaises(SystemExit) as bad, contextlib.redirect_stderr(io.StringIO()):
+            t3os.parse(["update", "done", "--notice"])
+        self.assertEqual(bad.exception.code, 2)
 
 
 class DoctorTests(unittest.TestCase):

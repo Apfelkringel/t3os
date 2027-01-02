@@ -775,6 +775,15 @@ class ScreenControlTests(unittest.TestCase):
         ):
             with self.subTest(reply=reply), mock.patch.object(doctor, "run", return_value=reply):
                 self.assertEqual(doctor.tools_python(box), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "pip"
+            pkg.mkdir()
+            (pkg / "__init__.py").write_text("")
+            real_box = mock.Mock(env={**os.environ, "PYTHONPATH": tmp})
+            real_box.which.return_value = sys.executable
+            level, detail = doctor.tools_python(real_box)
+            self.assertEqual(level, doctor.WARN)
+            self.assertIn("pip", detail)
 
     def test_t3os_needs_the_commands_the_desktop_server_runs(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(doctor, "MANIFEST", Path(tmp, "AGENTS.md")):
