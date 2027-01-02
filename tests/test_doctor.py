@@ -382,6 +382,7 @@ class VncTests(unittest.TestCase):
 
     def test_screen_agent_browser_verifies_cdp_json_and_blocks_external_exposure(self):
         import http.server
+        import socket
         import threading
 
         box = mock.Mock(linux=True)
@@ -426,6 +427,85 @@ class VncTests(unittest.TestCase):
             status, detail = doctor.screen_agent_browser(box)
             self.assertEqual(status, doctor.WARN)
             self.assertIn("t3os browser start", detail)
+
+        class ChunkedHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                body = json.dumps({"Browser": "Chrome/160.0"}).encode()
+                self.send_response(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n")
+
+            def log_message(self, *_):
+                pass
+
+        csrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ChunkedHandler)
+        cport = csrv.server_address[1]
+        threading.Thread(target=csrv.serve_forever, daemon=True).start()
+        self.addCleanup(csrv.server_close)
+        self.addCleanup(csrv.shutdown)
+        with mock.patch.object(doctor, "CDP_PORT", cport), \
+                mock.patch.object(doctor, "run", return_value=(0, f"LISTEN 0 5 127.0.0.1:{cport} 0.0.0.0:*\n", "")):
+            status, detail = doctor.screen_agent_browser(box)
+            self.assertEqual(status, doctor.OK)
+            self.assertIn("Chrome/160.0", detail)
+
+        release_keepalive = threading.Event()
+        keepalive_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        keepalive_sock.bind(("127.0.0.1", 0))
+        keepalive_sock.listen(1)
+        kport = keepalive_sock.getsockname()[1]
+
+        def serve_keepalive():
+            try:
+                conn, _ = keepalive_sock.accept()
+                with conn:
+                    conn.recv(4096)
+                    body = json.dumps({"Browser": "Chrome/161.0"}).encode()
+                    conn.sendall(
+                        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+                        + body
+                    )
+                    release_keepalive.wait(timeout=5)
+            finally:
+                keepalive_sock.close()
+
+        kt = threading.Thread(target=serve_keepalive, daemon=True)
+        kt.start()
+        self.addCleanup(release_keepalive.set)
+        with mock.patch.object(doctor, "CDP_PORT", kport), \
+                mock.patch.object(doctor, "run", return_value=(0, f"LISTEN 0 5 127.0.0.1:{kport} 0.0.0.0:*\n", "")):
+            status, detail = doctor.screen_agent_browser(box)
+            self.assertEqual(status, doctor.OK)
+            self.assertIn("Chrome/161.0", detail)
+        release_keepalive.set()
+        kt.join(timeout=5)
+
+    def test_parse_http_date_and_run_parallel(self):
+        dt = doctor.parse_http_date("Sat, 02 Jan 2027 11:55:00 GMT")
+        self.assertEqual((dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second), (2027, 1, 2, 11, 55, 0))
+        self.assertEqual(dt.utcoffset().total_seconds(), 0)
+        dt2 = doctor.parse_http_date("Sat, 02 Jan 2027 11:55:00 +0000")
+        self.assertEqual(dt2, dt)
+        with self.assertRaises(ValueError):
+            doctor.parse_http_date("not-a-date")
+
+        self.assertEqual(doctor.run_parallel([], lambda x: x, 4), [])
+        self.assertEqual(doctor.run_parallel([1, 2, 3, 4], lambda x: x * 10, 3), [10, 20, 30, 40])
+        caught = doctor.run_parallel([1, 0, 2], lambda x: 10 // x, 2, catch=True)
+        self.assertEqual((caught[0], caught[2]), ((True, 10), (True, 5)))
+        self.assertFalse(caught[1][0])
+        self.assertIsInstance(caught[1][1], ZeroDivisionError)
+        with self.assertRaises(ZeroDivisionError):
+            doctor.run_parallel([1, 0], lambda x: 10 // x, 2)
+
+        for good in ("127.0.0.1", "[::1]", "::1", "[::ffff:127.0.0.1]", "127.0.0.2"):
+            self.assertTrue(doctor.loopback_host(good), good)
+        for bad in ("0.0.0.0", "::", "192.0.2.5", "not-an-ip"):
+            self.assertFalse(doctor.loopback_host(bad), bad)
 
 
 class OomTests(unittest.TestCase):

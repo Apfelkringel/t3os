@@ -186,6 +186,9 @@ even if older release notes say to look in `managed_config.toml`.
   `etc/modules-load.d/90-t3os-bbr.conf`, and `etc/sysctl.d/90-t3os.conf`. Load modules and apply sysctl
   live with `sudo modprobe sch_fq tcp_bbr && sudo sysctl -p /etc/sysctl.d/90-t3os.conf`. Restart
   `t3os-spaced` only when `t3os-space list` is empty (or put it under `pending`).
+- **Direct X11 window listing, lighter `t3os doctor` startup, and faster `t3os clean` / `t3os browser`.**
+  Install `usr/local/lib/t3os/desktop_mcp.py`, `usr/local/bin/t3os-doctor`, and `usr/local/bin/t3os`.
+  No service restart is required; new MCP sessions and CLI invocations use the faster paths immediately.
 
 **Never do these:**
 
