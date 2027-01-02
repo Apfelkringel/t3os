@@ -618,6 +618,7 @@ class DiskMountTests(unittest.TestCase):
                     status, detail = doctor.limits_tmp(box)
                     self.assertEqual(status, doctor.WARN)
                     self.assertIn("1 entries", detail)
+                    self.assertNotIn("0 B", detail)
                 (root / "com.google.Chrome.abc123").mkdir()
                 with mock.patch.object(doctor, "TMP_WARN_BYTES", 1024):
                     status, detail = doctor.limits_tmp(box)

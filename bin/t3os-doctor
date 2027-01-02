@@ -1806,7 +1806,7 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, int, bool,
             if entries % 512 == 0 and monotonic() > deadline:
                 timed_out = True
                 break
-            if hit_limit:
+            if hit_limit or entries >= TMP_WARN_ENTRIES:
                 continue
             try:
                 st = entry.stat(follow_symlinks=False)
@@ -1823,10 +1823,10 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, int, bool,
                 total += st.st_size
                 if total >= TMP_WARN_BYTES:
                     hit_limit = True
-    if deferred and not hit_limit:
+    if deferred and not hit_limit and entries < TMP_WARN_ENTRIES:
         stack = deferred + stack
     seen = 0
-    while stack and not timed_out and not hit_limit:
+    while stack and not timed_out and not hit_limit and entries < TMP_WARN_ENTRIES:
         if monotonic() > deadline:
             timed_out = True
             break
@@ -1862,13 +1862,17 @@ def limits_tmp(box: Box) -> Result:
         return WARN, f"/tmp is tmpfs ({gb(shutil.disk_usage('/tmp').total)} of RAM): agents fill it"
     entries, cleanable, total, hit_limit, timed_out = tmp_usage(TMP_DIR)
     if total >= TMP_WARN_BYTES or entries >= TMP_WARN_ENTRIES:
-        size_note = f"{gb(total)}+" if (hit_limit or timed_out) else gb(total)
+        size_part = f"{gb(total)}+" if (hit_limit or timed_out) else gb(total)
+        has_size = total >= TMP_WARN_BYTES
         other = entries - cleanable
         if cleanable == 0:
-            return WARN, f"{fs}, /tmp has {entries} entries ({size_note}, outside t3os clean prefixes); inspect /tmp"
+            summary = f"{size_part}, outside t3os clean prefixes" if has_size else "outside t3os clean prefixes"
+            return WARN, f"{fs}, /tmp has {entries} entries ({summary}); inspect /tmp"
         if other > 0:
-            return WARN, f"{fs}, /tmp has {entries} entries ({size_note}; {cleanable} browser/test scratch, {other} other); run: t3os clean or inspect /tmp"
-        return WARN, f"{fs}, /tmp has {entries} entries ({size_note}); run: t3os clean"
+            summary = f"{size_part}; {cleanable} browser/test scratch, {other} other" if has_size else f"{cleanable} browser/test scratch, {other} other"
+            return WARN, f"{fs}, /tmp has {entries} entries ({summary}); run: t3os clean or inspect /tmp"
+        return WARN, (f"{fs}, /tmp has {entries} entries ({size_part}); run: t3os clean"
+                      if has_size else f"{fs}, /tmp has {entries} entries; run: t3os clean")
     if timed_out:
         return WARN, f"{fs}, /tmp scan timed out ({entries} entries, {gb(total)}+ scanned); inspect /tmp or run: t3os clean"
     return OK, fs
@@ -2151,13 +2155,24 @@ def limits_git_locks(box: Box) -> Result:
     return OK, ""
 
 
+SLOW_CHECKS = frozenset({
+    ("screen", "browser"),
+    ("manifest", "version"),
+    ("boot", "clock"),
+    ("limits", "tmp"),
+})
+
+
 def probe(plain: Optional[Dict[str, str]] = None) -> dict:
     box = Box(plain=plain)
     results: Dict[str, Result] = {}
     workers = min(16, max(8, (os.cpu_count() or 4) * 2))
+    ordered = sorted(CHECKS, key=lambda item: (item[0], item[1]) not in SLOW_CHECKS)
     with ThreadPoolExecutor(workers) as pool:
-        futures = {f"{g}.{n}": pool.submit(fn, box) for g, n, fn in CHECKS}
-        for key, future in futures.items():
+        futures = {f"{g}.{n}": pool.submit(fn, box) for g, n, fn in ordered}
+        for g, n, _ in CHECKS:
+            key = f"{g}.{n}"
+            future = futures[key]
             try:
                 results[key] = future.result()
             except Exception as error:  # one broken check must not hide the others
