@@ -135,14 +135,15 @@ even if older release notes say to look in `managed_config.toml`.
   `cat /sys/module/zswap/parameters/enabled` (`Y`) and `t3os doctor`.
 - **Antigravity (Gemini) integration and user-service PATH.** Install
   `etc/environment.d/90-t3os-agent-shell.conf`, `etc/environment.d/99-t3os-path.conf`
-  and `etc/profile.d/90-t3os-agent-shell.sh`, and if `BASH_ENV` is not already set in the
-  user manager, run
-  `systemctl --user show-environment | grep -q '^BASH_ENV=' || systemctl --user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh`.
-  Read `systemctl --user show-environment` (aborting if it fails so custom entries are never
-  overwritten) and prepend any missing directories from the user dev-tool list (`~/.local/bin`,
-  `~/.cargo/bin`, `~/go/bin`, `~/.local/share/vite-plus/bin`, `~/.local/share/pnpm/bin`,
-  `~/.bun/bin`, `~/.opencode/bin`, `~/.vite-plus/bin`) with `systemctl --user set-environment`
-  so new user services find `node`, `pnpm`, `bun`, `uv`, `claude`, `codex` and `t3` without a
+  and `etc/profile.d/90-t3os-agent-shell.sh`. First capture
+  `mgr_env=$(systemctl --user show-environment)` and abort if it fails so existing entries
+  are never overwritten. If `BASH_ENV=` is not in `$mgr_env`, run
+  `systemctl --user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh`.
+  Unquote any `PATH=` value from `$mgr_env` (systemd quotes values with spaces) and prepend
+  any missing directories from the user dev-tool list (`~/.local/bin`, `~/.cargo/bin`,
+  `~/go/bin`, `~/.local/share/vite-plus/bin`, `~/.local/share/pnpm/bin`, `~/.bun/bin`,
+  `~/.opencode/bin`, `~/.vite-plus/bin`) with `systemctl --user set-environment` so new
+  user services find `node`, `pnpm`, `bun`, `uv`, `claude`, `codex` and `t3` without a
   login shell (`t3code.service` picks it up on its next restart).
   If `~/.gemini/config` exists, register `desktop` in `~/.gemini/config/mcp_config.json`
   (preserving other servers) and link `~/.gemini/config/plugins/t3os-box/rules/AGENTS.md`

@@ -653,6 +653,19 @@ class ShellTests(unittest.TestCase):
                 box.t3_env = [f"PATH={full_path}"]
                 with mock.patch.object(doctor, "run", return_value=(0, f"PATH={full_path}\n", "")):
                     self.assertEqual(doctor.shell_service_path(box)[0], doctor.OK)
+                # Quoted PATH values from systemd (e.g. directories with spaces) must be unquoted cleanly.
+                for quoted in (
+                    f'PATH="{home}/my tools:{full_path}"\n',
+                    f"PATH='{home}/my tools:{full_path}'\n",
+                    f"PATH=$'{home}/my\\'s tools:{full_path}'\n",
+                ):
+                    with self.subTest(quoted=quoted), \
+                            mock.patch.object(doctor, "run", return_value=(0, quoted, "")):
+                        self.assertEqual(doctor.shell_service_path(box)[0], doctor.OK)
+                with mock.patch.object(doctor, "run", return_value=(0, 'PATH="/unclosed\n', "")):
+                    status, detail = doctor.shell_service_path(box)
+                    self.assertEqual(status, doctor.WARN)
+                    self.assertIn("cannot parse", detail)
 
 
 class ScreenControlTests(unittest.TestCase):

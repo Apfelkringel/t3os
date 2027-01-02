@@ -115,16 +115,66 @@ r 'systemctl --user daemon-reload &&
      systemctl --user set-environment BASH_ENV=/usr/local/lib/t3os/agent-shell.sh
    fi &&
    if [ -n "${HOME:-}" ]; then
-     cur_path=$(printf "%s\n" "$mgr_env" | sed -n "s/^PATH=//p" | head -n 1) &&
-     add_path="" &&
-     for dir in "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/go/bin" "$HOME/.local/share/vite-plus/bin" "$HOME/.local/share/pnpm/bin" "$HOME/.bun/bin" "$HOME/.opencode/bin" "$HOME/.vite-plus/bin"; do
-       case ":$cur_path:" in
-         *":$dir:"*) ;;
-         *) add_path="${add_path:+$add_path:}$dir" ;;
-       esac
-     done &&
-     if [ -n "$add_path" ]; then
-       systemctl --user set-environment "PATH=${add_path}:${cur_path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+     new_path=$(/usr/bin/python3 -c "import sys
+home, raw_env = sys.argv[1], sys.argv[2]
+raw = next((l.split(\"=\", 1)[1] for l in raw_env.splitlines() if l.startswith(\"PATH=\")), None)
+def unquote(s):
+    out, i, n = [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == \"\$\" and i + 1 < n and s[i + 1] == chr(39):
+            i += 2
+            closed = False
+            while i < n:
+                ch = s[i]
+                if ch == chr(39):
+                    i += 1; closed = True; break
+                if ch == chr(92):
+                    i += 1
+                    if i >= n: return None
+                    e = s[i]
+                    m = {\"a\":\"\a\",\"b\":\"\b\",\"e\":\"\x1b\",\"E\":\"\x1b\",\"f\":\"\f\",\"n\":\"\n\",\"r\":\"\r\",\"t\":\"\t\",\"v\":\"\v\",chr(92):chr(92),chr(39):chr(39),chr(34):chr(34)}
+                    if e in m: out.append(m[e]); i += 1
+                    elif e == \"x\" and i + 2 < n: out.append(chr(int(s[i+1:i+3], 16))); i += 3
+                    elif e in \"01234567\":
+                        j = i
+                        while j < min(n, i + 3) and s[j] in \"01234567\": j += 1
+                        out.append(chr(int(s[i:j], 8))); i = j
+                    else: out.append(e); i += 1
+                else: out.append(ch); i += 1
+            if not closed: return None
+        elif c == chr(39):
+            end = s.find(chr(39), i + 1)
+            if end < 0: return None
+            out.append(s[i + 1:end]); i = end + 1
+        elif c == chr(34):
+            i += 1
+            closed = False
+            while i < n:
+                ch = s[i]
+                if ch == chr(34):
+                    i += 1; closed = True; break
+                if ch == chr(92) and i + 1 < n and s[i + 1] in (chr(34), chr(92), \"\$\", \"\`\", \"\n\"):
+                    if s[i + 1] != \"\n\": out.append(s[i + 1])
+                    i += 2
+                else: out.append(ch); i += 1
+            if not closed: return None
+        elif c == chr(92):
+            if i + 1 >= n: return None
+            out.append(s[i + 1]); i += 2
+        else: out.append(c); i += 1
+    return \"\".join(out)
+cur = unquote(raw) if raw is not None else \"\"
+if cur is None: sys.exit(1)
+parts = cur.split(\":\") if cur else []
+tools = [home + \"/\" + d for d in (\".local/bin\",\".cargo/bin\",\"go/bin\",\".local/share/vite-plus/bin\",\".local/share/pnpm/bin\",\".bun/bin\",\".opencode/bin\",\".vite-plus/bin\")]
+missing = [d for d in tools if d not in parts]
+if missing:
+    base = cur or \"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"
+    sys.stdout.write(\":\".join(missing) + \":\" + base)
+" "$HOME" "$mgr_env") &&
+     if [ -n "$new_path" ]; then
+       systemctl --user set-environment "PATH=$new_path"
      fi
    fi &&
    wm_active=0 &&

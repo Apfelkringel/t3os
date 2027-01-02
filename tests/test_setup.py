@@ -1166,6 +1166,24 @@ xdpyinfo() { echo "  dimensions:    1440x900 pixels"; }
         self.assertEqual(present.returncode, 0, present.stderr)
         self.assertEqual(present.stdout.strip(), "")
 
+        # Quoted PATH from systemd (spaces in custom directories) must be unquoted without keeping quotes.
+        for quoted, expected_tail in (
+            ('"/home/tester/my tools:/home/tester/.local/bin:/usr/bin"', '/home/tester/my tools:/home/tester/.local/bin:/usr/bin'),
+            ("'/home/tester/my tools:/home/tester/.local/bin:/usr/bin'", '/home/tester/my tools:/home/tester/.local/bin:/usr/bin'),
+            ("$'/home/tester/my\\'s tools:/home/tester/.local/bin:/usr/bin'", "/home/tester/my's tools:/home/tester/.local/bin:/usr/bin"),
+        ):
+            with self.subTest(quoted=quoted):
+                spaced = subprocess.run(
+                    ["bash", "-c", mocks + restart_fn + "\n" + refresh],
+                    env={"HOME": "/home/tester", "mgr_path": quoted, "FORCE": "1"},
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(spaced.returncode, 0, spaced.stderr)
+                out_path = spaced.stdout.strip().removeprefix("set-env:")
+                self.assertTrue(out_path.endswith(":" + expected_tail), out_path)
+                self.assertEqual(out_path.split(":").count("/home/tester/.local/bin"), 1)
+                self.assertNotIn('"', out_path)
+
         # If systemctl --user show-environment fails, never overwrite PATH with defaults.
         fail_mocks = mocks.replace(
             'printf \'BASH_ENV=/usr/local/lib/t3os/agent-shell.sh\\nPATH=%s\\n\' "$mgr_path" ;;',

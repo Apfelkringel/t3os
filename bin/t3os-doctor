@@ -787,6 +787,86 @@ PUBLIC_USER_UNITS = frozenset({
 })
 
 
+def unquote_systemd_env(raw: str) -> Optional[str]:
+    """Unquote a value from `systemctl --user show-environment` (plain, '...', \"...\", or $'...')."""
+    out: List[str] = []
+    i, n = 0, len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == "$" and i + 1 < n and raw[i + 1] == "'":
+            i += 2
+            closed = False
+            while i < n:
+                c = raw[i]
+                if c == "'":
+                    i += 1
+                    closed = True
+                    break
+                if c == "\\":
+                    i += 1
+                    if i >= n:
+                        return None
+                    esc = raw[i]
+                    simple = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+                              "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"'}
+                    if esc in simple:
+                        out.append(simple[esc])
+                        i += 1
+                    elif esc == "x" and i + 2 < n:
+                        try:
+                            out.append(chr(int(raw[i + 1:i + 3], 16)))
+                        except ValueError:
+                            return None
+                        i += 3
+                    elif esc in "01234567":
+                        j = i
+                        while j < min(n, i + 3) and raw[j] in "01234567":
+                            j += 1
+                        out.append(chr(int(raw[i:j], 8)))
+                        i = j
+                    else:
+                        out.append(esc)
+                        i += 1
+                else:
+                    out.append(c)
+                    i += 1
+            if not closed:
+                return None
+        elif ch == "'":
+            end = raw.find("'", i + 1)
+            if end < 0:
+                return None
+            out.append(raw[i + 1:end])
+            i = end + 1
+        elif ch == '"':
+            i += 1
+            closed = False
+            while i < n:
+                c = raw[i]
+                if c == '"':
+                    i += 1
+                    closed = True
+                    break
+                if c == "\\" and i + 1 < n and raw[i + 1] in ('"', "\\", "$", "`", "\n"):
+                    if raw[i + 1] != "\n":
+                        out.append(raw[i + 1])
+                    i += 2
+                else:
+                    out.append(c)
+                    i += 1
+            if not closed:
+                return None
+        elif ch == "\\":
+            if i + 1 >= n:
+                return None
+            out.append(raw[i + 1])
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 @check("shell", "service-path", linux_only=True)
 def shell_service_path(box: Box) -> Result:
     if not MANIFEST.is_file():
@@ -798,13 +878,17 @@ def shell_service_path(box: Box) -> Result:
                     if line.strip() and not line.lstrip().startswith("#")]
     has_dropin = any(line.startswith("PATH=") and ".local/bin" in line for line in dropin_lines)
     rc, out, _ = run(["systemctl", "--user", "show-environment"], env=box.env)
-    mgr_parts = set(next((line.split("=", 1)[1] for line in out.splitlines() if line.startswith("PATH=")), "").split(":")) if rc == 0 else set()
+    mgr_raw = next((line.split("=", 1)[1] for line in out.splitlines() if line.startswith("PATH=")), None) if rc == 0 else None
+    mgr_val = unquote_systemd_env(mgr_raw) if mgr_raw is not None else ""
+    mgr_parts = set(mgr_val.split(":")) if mgr_val is not None else set()
     t3_parts = set(next((e.split("=", 1)[1] for e in box.t3_env if e.startswith("PATH=")), "").split(":"))
     issues = []
     if not has_dropin:
         issues.append(f"user-service PATH drop-in missing ({PATH_ENV_DROPIN})")
     if rc != 0:
         issues.append("cannot read systemd --user environment")
+    elif mgr_val is None:
+        issues.append("cannot parse systemd --user PATH")
     else:
         missing_mgr = [d for d in required if str(d) not in mgr_parts]
         if missing_mgr:
