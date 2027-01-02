@@ -1590,6 +1590,24 @@ class UpdateTests(CommandTests):
         pup_dir = tmp_dir / "puppeteer_dev_profile-xyz"
         pup_dir.mkdir()
         os.utime(pup_dir, (old_2d, old_2d))
+        # Tool scratch dirs (pymp, miniflare, tsx, v8-compile-cache, isolated npm cache)
+        extra_gone = []
+        for name in ("pymp-abc123", "miniflare-dead01", "tsx-old", "v8-compile-cache-1000", "t3os-npm-cache-999"):
+            d = tmp_dir / name
+            d.mkdir()
+            (d / "data").write_bytes(b"z" * 256)
+            os.utime(d / "data", (old_2d, old_2d))
+            os.utime(d, (old_2d, old_2d))
+            extra_gone.append(d)
+        # Live tsx dir with an active Unix socket MUST stay protected.
+        live_tsx = tmp_dir / "tsx-live"
+        live_tsx.mkdir()
+        tsx_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        tsx_sock.bind(str(live_tsx / "ipc.sock"))
+        tsx_sock.listen(4)
+        self.addCleanup(tsx_sock.close)
+        os.utime(live_tsx / "ipc.sock", (old_2d, old_2d))
+        os.utime(live_tsx, (old_2d, old_2d))
 
         # Active node-compile-cache dir with mix of stale, fresh, and held files
         nc_dir = tmp_dir / "node-compile-cache/v26.15.1-active"
@@ -1625,10 +1643,10 @@ class UpdateTests(CommandTests):
 
             code, out = self.run_command("clean", "--apply")
             self.assertEqual(code, 0, out)
-            self.assertIn("Removed 5 item(s)", out)
-            for gone in (stale_crx, stale_chromium_file, pw_dl, pup_dir, nc_stale):
+            self.assertIn("Removed 10 item(s)", out)
+            for gone in (stale_crx, stale_chromium_file, pw_dl, pup_dir, nc_stale, *extra_gone):
                 self.assertFalse(gone.exists(), gone)
-            for kept in (fresh_crx, held_crx, sym_crx, sym_target, nc_dir, nc_held, nc_fresh, claude_uuid / "scratchpad/out.bin"):
+            for kept in (fresh_crx, held_crx, sym_crx, sym_target, nc_dir, nc_held, nc_fresh, live_tsx, claude_uuid / "scratchpad/out.bin"):
                 self.assertTrue(kept.exists() or kept.is_symlink(), kept)
 
     def test_browser_start_status_url_and_stop(self):
@@ -1935,6 +1953,94 @@ class UpdateTests(CommandTests):
                     code, out = self.run_command("browser", "tabs")
                     self.assertEqual(code, 1, out)
                     self.assertIn("exceeded", out)
+
+    def test_ports_list_single_free_and_guards(self):
+        fake = self.tmp / "portsbin"
+        fake.mkdir()
+        (fake / "ss").write_text(
+            '#!/bin/sh\n'
+            'if [ "${SS_FAIL:-0}" = 1 ]; then echo "ss error" >&2; exit 1; fi\n'
+            'printf "%b" "$SS_OUT"\n'
+        )
+        (fake / "ss").chmod(0o755)
+        ss_sample = (
+            'LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*\\n'
+            'LISTEN 0 511 127.0.0.1:5173 0.0.0.0:* users:(("vite\\x1b[31m",pid=4201,fd=12))\\n'
+            'LISTEN 0 511 [::1]:3000 [::]:* users:(("node",pid=4202,fd=14),("node",pid=4202,fd=15))\\n'
+            'LISTEN 0 10 127.0.0.1:9222 0.0.0.0:* users:(("chrome",pid=4203,fd=20))\\n'
+        )
+        cgroups = {
+            "4201": ["t3os-run-web.service"],
+            "4202": ["t3code-1234.scope"],
+            "4203": ["t3os-browser.service"],
+        }
+        env = {"PATH": f"{fake}:{os.environ['PATH']}", "SS_OUT": ss_sample}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(t3os, "pid_cgroup_units", side_effect=lambda p: cgroups.get(p, [])):
+            # Full table: sorted by port, deduplicated, sanitized, preserves root/other-user listeners.
+            code, out = self.run_command("ports")
+            self.assertEqual(code, 0, out)
+            lines = out.strip().splitlines()
+            self.assertEqual(len(lines), 5, lines)
+            self.assertIn("22", lines[1])
+            self.assertIn("(other user)", lines[1])
+            self.assertIn("3000", lines[2])
+            self.assertIn("t3code-1234.scope", lines[2])
+            self.assertIn("5173", lines[3])
+            self.assertIn("t3os-run-web.service (job=web)", lines[3])
+            self.assertNotIn("\x1b", out)
+            self.assertIn("9222", lines[4])
+
+            # Single occupied port owned by a t3os run job prints stop hint.
+            code, out = self.run_command("ports", "5173")
+            self.assertEqual(code, 0, out)
+            self.assertIn("5173", out)
+            self.assertIn("Stop job: t3os run stop web", out)
+
+            # Single free port reports free cleanly.
+            code, out = self.run_command("ports", "4444")
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out.strip(), "Port 4444 is free.")
+
+            # Root-owned port (no users: info) is still reported as occupied, never free.
+            code, out = self.run_command("ports", "22")
+            self.assertEqual(code, 0, out)
+            self.assertIn("(other user)", out)
+            self.assertNotIn("is free", out)
+
+            # Argument validation fails closed.
+            for bad_args in (
+                ("ports", "3000", "--free"),
+                ("ports", "--count", "2"),
+                ("ports", "0"),
+                ("ports", "70000"),
+                ("ports", "--free", "--count", "0"),
+                ("ports", "--free", "--count", "51"),
+            ):
+                code, _ = self.run_command(*bad_args)
+                self.assertEqual(code, 1, bad_args)
+
+            # Missing ss or failing ss exits 1 cleanly.
+            os.environ["SS_FAIL"] = "1"
+            code, out = self.run_command("ports")
+            self.assertEqual(code, 1, out)
+            self.assertIn("ss error", out)
+            os.environ["SS_FAIL"] = "0"
+            with mock.patch.object(t3os.shutil, "which", return_value=None):
+                code, out = self.run_command("ports")
+                self.assertEqual(code, 1, out)
+                self.assertIn("needs ss", out)
+
+        # --free returns distinct bindable loopback ports.
+        code, out = self.run_command("ports", "--free", "-n", "3")
+        self.assertEqual(code, 0, out)
+        picked = [int(x) for x in out.strip().splitlines()]
+        self.assertEqual(len(picked), 3)
+        self.assertEqual(len(set(picked)), 3)
+        for p in picked:
+            self.assertTrue(1 <= p <= 65535)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", p))
 
 
 class DoctorTests(unittest.TestCase):

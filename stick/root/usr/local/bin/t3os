@@ -4,6 +4,7 @@
   t3os info              version, updates and hardware of this PC
   t3os guide [topic]     known problems and what to do, from the newest release
   t3os run ...           start, inspect and stop supervised background jobs
+  t3os ports [port]      inspect listening TCP ports or allocate free loopback ports
   t3os browser ...       start, inspect and stop the persistent CDP agent browser
   t3os clean [--apply]   find and remove abandoned /tmp scratch and stale git locks
   t3os feedback ...      draft a report about t3os. It is sent only after a yes
@@ -95,6 +96,11 @@ CLEAN_PREFIXES = (
     "playwright-artifacts-",
     "playwright-download-",
     "playwright-transform-cache-",
+    "pymp-",
+    "miniflare-",
+    "tsx-",
+    "v8-compile-cache-",
+    "t3os-npm-cache-",
     "t3os-doctor-",
     *CLEAN_DEAD_BROWSER_PREFIXES,
 )
@@ -1594,6 +1600,146 @@ def browser_command(args: argparse.Namespace) -> None:
     }[args.action](args)
 
 
+# ------------------------------------------------------------------ ports
+
+
+def free_loopback_ports(count: int = 1) -> List[int]:
+    """Allocate `count` distinct free loopback TCP ports (verified on IPv4 and IPv6 when available)."""
+    if count < 1 or count > 50:
+        raise Stop("--count must be between 1 and 50.")
+    check_v6 = True
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe6:
+            probe6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            probe6.bind(("::1", 0))
+    except OSError:
+        check_v6 = False
+    held: List[socket.socket] = []
+    ports: List[int] = []
+    try:
+        attempts = max(50, count * 20)
+        for _ in range(attempts):
+            if len(ports) >= count:
+                break
+            s4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s4.bind(("127.0.0.1", 0))
+                port = s4.getsockname()[1]
+            except OSError:
+                s4.close()
+                continue
+            if check_v6:
+                s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+                try:
+                    s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    s6.bind(("::1", port))
+                except OSError:
+                    s6.close()
+                    s4.close()
+                    continue
+                held.append(s6)
+            held.append(s4)
+            ports.append(port)
+    finally:
+        for sock in held:
+            with contextlib.suppress(OSError):
+                sock.close()
+    if len(ports) < count:
+        raise Stop(f"Could not find {count} free loopback port(s).")
+    return ports
+
+
+def listening_tcp_entries() -> List[dict]:
+    """List listening TCP sockets with owning PID, process name, systemd unit, and t3os run job."""
+    if not shutil.which("ss"):
+        raise Stop("`t3os ports` needs ss (Linux).")
+    try:
+        proc = subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True, errors="replace", timeout=5)
+    except subprocess.TimeoutExpired:
+        raise Stop("Timed out running ss.") from None
+    except OSError as err:
+        raise Stop(f"Could not run ss: {err.strerror or err}") from None
+    if proc.returncode != 0:
+        raise Stop(proc.stderr.strip() or f"ss failed with exit {proc.returncode}")
+    cgroup_cache: Dict[str, str] = {}
+    entries: List[dict] = []
+    seen = set()
+    for line in proc.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        raw_host, sep, port_str = fields[3].rpartition(":")
+        if not sep or not port_str.isdigit():
+            continue
+        port = int(port_str)
+        if not (1 <= port <= 65535):
+            continue
+        addr = sanitize_cdp_field(raw_host.split("%", 1)[0], 45) or "*"
+        owners = re.findall(r'\("([^"\n]*)",pid=(\d+),fd=\d+\)', line)
+        if not owners:
+            fallback_pids = re.findall(r"pid=(\d+)", line)
+            owners = [("?", pid) for pid in fallback_pids]
+        if not owners:
+            key = (port, addr, "-", "(other user)")
+            if key not in seen:
+                seen.add(key)
+                entries.append({"port": port, "addr": addr, "pid": "-", "process": "(other user)", "unit": "-", "job": ""})
+            continue
+        for raw_proc, pid in owners:
+            proc_name = sanitize_cdp_field(raw_proc, 40) or "?"
+            key = (port, addr, pid, proc_name)
+            if key in seen:
+                continue
+            seen.add(key)
+            if pid not in cgroup_cache:
+                units = pid_cgroup_units(pid)
+                picked = next((u for u in units if u.endswith((".service", ".scope"))), units[0] if units else "")
+                cgroup_cache[pid] = sanitize_cdp_field(picked, 80) or "-"
+            unit = cgroup_cache[pid]
+            job = ""
+            if unit.startswith(RUN_PREFIX) and unit.endswith(".service"):
+                job = unit[len(RUN_PREFIX):-len(".service")]
+            entries.append({"port": port, "addr": addr, "pid": pid, "process": proc_name, "unit": unit, "job": job})
+    entries.sort(key=lambda e: (e["port"], e["addr"], int(e["pid"]) if e["pid"].isdigit() else 10**9, e["process"]))
+    return entries
+
+
+def format_port_rows(rows: List[dict]) -> List[str]:
+    out = [f"{'PORT':<6} {'ADDR':<20} {'PID':<8} {'PROCESS':<18} UNIT"]
+    for row in rows:
+        unit = f"{row['unit']} (job={row['job']})" if row["job"] else row["unit"]
+        out.append(f"{row['port']:<6} {row['addr']:<20} {row['pid']:<8} {row['process']:<18} {unit}")
+    return out
+
+
+def ports_command(args: argparse.Namespace) -> None:
+    if args.free and args.port is not None:
+        raise Stop("Use either `t3os ports <port>` or `t3os ports --free`, not both.")
+    if not args.free and args.count != 1:
+        raise Stop("--count only applies with --free.")
+    if args.port is not None and not (1 <= args.port <= 65535):
+        raise Stop("Port must be between 1 and 65535.")
+    if args.free:
+        for port in free_loopback_ports(args.count):
+            print(port)
+        return
+    entries = listening_tcp_entries()
+    if args.port is not None:
+        matches = [e for e in entries if e["port"] == args.port]
+        if not matches:
+            print(f"Port {args.port} is free.")
+            return
+        print("\n".join(format_port_rows(matches)))
+        jobs = list(dict.fromkeys(e["job"] for e in matches if e["job"]))
+        for job in jobs:
+            print(f"Stop job: t3os run stop {job}")
+        return
+    if not entries:
+        print("No listening TCP ports.")
+        return
+    print("\n".join(format_port_rows(entries)))
+
+
 # ------------------------------------------------------------------ clean
 
 
@@ -2191,6 +2337,14 @@ def parse(argv: List[str]) -> argparse.Namespace:
     one.add_argument("name", nargs="?")
     one.add_argument("--all", action="store_true", help="stop all t3os run jobs")
     sub.set_defaults(run=run_command)
+
+    sub = verbs.add_parser("ports", help="inspect listening TCP ports or allocate free loopback ports",
+                           description="List listening local TCP ports with owning PID, command and systemd unit, "
+                                       "inspect a single port, or print free dual-stack loopback ports.")
+    sub.add_argument("port", nargs="?", type=int, help="inspect a single TCP port (1-65535)")
+    sub.add_argument("--free", action="store_true", help="print free dual-stack loopback port(s)")
+    sub.add_argument("-n", "--count", type=int, default=1, help="number of free ports to print with --free (1-50)")
+    sub.set_defaults(run=ports_command)
 
     sub = verbs.add_parser("browser", help="start, inspect and stop the persistent CDP agent browser",
                            description="Manage the persistent signed-in Chrome browser on :99 with loopback-only "

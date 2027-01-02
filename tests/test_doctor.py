@@ -585,6 +585,8 @@ class DiskMountTests(unittest.TestCase):
                 status, detail = doctor.limits_tmp(box)
                 self.assertEqual(status, doctor.WARN)
                 self.assertIn("timed out", detail)
+        for sample in ("pymp-abc", "miniflare-123", "tsx-1000", "v8-compile-cache-1000", "t3os-npm-cache-99"):
+            self.assertTrue(doctor.is_cleanable_tmp_entry(sample), sample)
 
 
 class GitPackTests(unittest.TestCase):

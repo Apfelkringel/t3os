@@ -162,6 +162,13 @@ even if older release notes say to look in `managed_config.toml`.
   and reload the profile if loaded (`sudo apparmor_parser -r /etc/apparmor.d/who`). Update
   `usr/local/bin/t3os-update-agents` and `etc/tmpfiles.d/90-t3os-cleanup.conf`, and install
   `xclip` (`sudo apt-get install -y xclip`) if missing for X11 clipboard tools.
+- **Single-interface wait-online and Vulkan browser GPU.** Install
+  `etc/systemd/system/systemd-networkd-wait-online.service.d/90-t3os.conf`,
+  `etc/systemd/system/apt-daily.service.d/90-t3os.conf` and
+  `etc/systemd/system/apt-daily-upgrade.service.d/90-t3os.conf`, then run
+  `sudo systemctl daemon-reload`. After updating `etc/systemd/user/t3os-browser.service`,
+  run `systemctl --user daemon-reload` and restart `t3os-browser.service` when idle so Chrome
+  switches to ANGLE/Vulkan on hardware GPUs (stopping Xvnc GLX log spam).
 
 **Never do these:**
 

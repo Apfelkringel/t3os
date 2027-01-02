@@ -12,7 +12,9 @@ Environment=DISPLAY=:99
 # Keep Chrome inside this service's cgroup instead of escaping via D-Bus into app-com.google.Chrome-*.scope.
 UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS
 ExecStartPre=/bin/sh -c 'for i in $(seq 1 200); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done; [ -S /tmp/.X11-unix/X99 ] || exit 1; dir="%h/.local/share/t3os/browser"; mkdir -p "$$dir" && chmod 700 "$$dir"; sock=$$(readlink -f "$$dir/SingletonSocket" 2>/dev/null || true); live=0; if [ -r /proc/net/unix ]; then while read -r _ _ _ _ _ _ _ p; do [ -n "$$sock" ] && [ "$$p" = "$$sock" ] && live=1 && break; done < /proc/net/unix; if [ "$$live" = 0 ]; then rm -f "$$dir/SingletonLock" "$$dir/SingletonSocket" "$$dir/SingletonCookie"; fi; fi'
-ExecStart=/usr/bin/google-chrome-stable --no-first-run --no-default-browser-check --password-store=basic --user-data-dir=%h/.local/share/t3os/browser --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --window-size=1440,900 about:blank
+# Use ANGLE/Vulkan when a hardware Vulkan GPU is present so Chrome avoids
+# GLX glXGetMscRateOML / XFree86-VidModeExtension log spam on Xvnc :99.
+ExecStart=/bin/sh -c 'set -- --no-first-run --no-default-browser-check --password-store=basic "--user-data-dir=%h/.local/share/t3os/browser" --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --window-size=1440,900; if ls /dev/dri/renderD* >/dev/null 2>&1 && command -v vulkaninfo >/dev/null 2>&1 && timeout 3 vulkaninfo --summary 2>/dev/null | grep -qE "PHYSICAL_DEVICE_TYPE_(INTEGRATED|DISCRETE)_GPU"; then set -- "$$@" --use-gl=angle --use-angle=vulkan --enable-features=Vulkan; fi; exec /usr/bin/google-chrome-stable "$$@" about:blank'
 Restart=on-failure
 RestartSec=5
 MemoryHigh=1200M

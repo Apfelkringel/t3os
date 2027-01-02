@@ -170,6 +170,61 @@ class FileTests(unittest.TestCase):
             subprocess.run(["sh", "-c", cmd], check=True)
             self.assertFalse((prof / "SingletonLock").exists())
             self.assertFalse((prof / "SingletonSocket").is_symlink())
+        # ExecStart adds ANGLE/Vulkan flags only when both a render node and hardware Vulkan GPU exist.
+        [start] = re.findall(r"^ExecStart=/bin/sh -c '(.*)'$", unit, flags=re.M)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dri = base / "dri"
+            dri.mkdir()
+            fakebin = base / "bin"
+            fakebin.mkdir()
+            (fakebin / "google-chrome-stable").write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+            (fakebin / "google-chrome-stable").chmod(0o755)
+            (fakebin / "timeout").write_text("#!/bin/sh\nshift\nexec \"$@\"\n")
+            (fakebin / "timeout").chmod(0o755)
+            (fakebin / "vulkaninfo").write_text("#!/bin/sh\nprintf '%s\\n' \"$VK_OUT\"\n")
+            (fakebin / "vulkaninfo").chmod(0o755)
+            start_cmd = (start.replace("$$", "$")
+                         .replace("%h", str(base))
+                         .replace("/dev/dri/renderD*", f"{dri}/renderD*")
+                         .replace("/usr/bin/google-chrome-stable", str(fakebin / "google-chrome-stable")))
+            env_base = {"PATH": f"{fakebin}:{os.environ['PATH']}"}
+            # Without render node: no Vulkan flags.
+            args_no_dri = subprocess.check_output(
+                ["sh", "-c", start_cmd], text=True,
+                env={**env_base, "VK_OUT": "deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"},
+            ).splitlines()
+            self.assertNotIn("--use-angle=vulkan", args_no_dri)
+            self.assertEqual(args_no_dri[-1], "about:blank")
+            # With render node + software llvmpipe only: no Vulkan flags.
+            (dri / "renderD128").touch()
+            args_sw = subprocess.check_output(
+                ["sh", "-c", start_cmd], text=True,
+                env={**env_base, "VK_OUT": "deviceType = PHYSICAL_DEVICE_TYPE_CPU"},
+            ).splitlines()
+            self.assertNotIn("--use-angle=vulkan", args_sw)
+            # With render node + integrated/discrete Vulkan GPU: enables ANGLE/Vulkan.
+            args_hw = subprocess.check_output(
+                ["sh", "-c", start_cmd], text=True,
+                env={**env_base, "VK_OUT": "deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"},
+            ).splitlines()
+            self.assertIn("--use-gl=angle", args_hw)
+            self.assertIn("--use-angle=vulkan", args_hw)
+            self.assertIn("--enable-features=Vulkan", args_hw)
+            self.assertEqual(args_hw[-1], "about:blank")
+
+    def test_wait_online_dropins_use_any_and_bounded_timeout(self):
+        expected = (
+            ("systemd-networkd-wait-online.service.d/90-t3os.conf", "ExecStart", "/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=30"),
+            ("apt-daily.service.d/90-t3os.conf", "ExecStartPre", "-/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=30"),
+            ("apt-daily-upgrade.service.d/90-t3os.conf", "ExecStartPre", "-/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=30"),
+        )
+        for rel, key, value in expected:
+            with self.subTest(rel=rel):
+                text = (ROOT / "etc/systemd/system" / rel).read_text()
+                self.assertIn("[Service]", text)
+                self.assertRegex(text, rf"(?m)^{key}=$")
+                self.assertRegex(text, rf"(?m)^{key}={re.escape(value)}$")
 
     def test_the_login_screen_leaves_the_file_of_ubuntu_alone(self):
         """/etc/issue is a config file of base-files. When we change it, its next version stops apt with a question."""
@@ -314,6 +369,15 @@ class FileTests(unittest.TestCase):
             pup_profile = Path(tmp, "tmp/puppeteer_dev_profile-abc/cache")
             pup_profile.parent.mkdir(parents=True)
             pup_profile.touch()
+            pymp = Path(tmp, "tmp/pymp-xyz/sock")
+            pymp.parent.mkdir(parents=True)
+            pymp.touch()
+            miniflare = Path(tmp, "tmp/miniflare-abc/data")
+            miniflare.parent.mkdir(parents=True)
+            miniflare.touch()
+            npm_iso = Path(tmp, "tmp/t3os-npm-cache-123/index")
+            npm_iso.parent.mkdir(parents=True)
+            npm_iso.touch()
             pw_work = Path(tmp, "tmp/playwright-work/notes.txt")
             pw_work.parent.mkdir(parents=True)
             pw_work.write_text("keep me")
@@ -325,6 +389,9 @@ class FileTests(unittest.TestCase):
             self.assertTrue(pw_artifacts.exists())
             self.assertTrue(pw_download.exists())
             self.assertTrue(pup_profile.exists())
+            self.assertTrue(pymp.exists())
+            self.assertTrue(miniflare.exists())
+            self.assertTrue(npm_iso.exists())
             # Simulate elapsed age (systemd checks ctime too, which utime cannot backdate).
             aged = Path(tmp, "90-t3os-cleanup-aged.conf")
             aged.write_text(re.sub(r"\b\d+d$", "0", (ROOT / "etc/tmpfiles.d/90-t3os-cleanup.conf").read_text(), flags=re.M))
@@ -337,6 +404,9 @@ class FileTests(unittest.TestCase):
             self.assertFalse(pw_artifacts.exists())
             self.assertFalse(pw_download.exists())
             self.assertFalse(pup_profile.exists())
+            self.assertFalse(pymp.exists())
+            self.assertFalse(miniflare.exists())
+            self.assertFalse(npm_iso.exists())
 
     @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
     def test_a_job_in_tmux_does_not_get_the_agent_that_started_the_server(self):
