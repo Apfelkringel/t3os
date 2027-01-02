@@ -27,7 +27,10 @@ def load_module(name: str, path: Path):
 
 
 def load_server():
-    return load_module("desktop_mcp", SERVER)
+    module = load_module("desktop_mcp", SERVER)
+    # Keep unit tests isolated from a live host's /tmp/.X11-unix sockets.
+    module.X11_UNIX_DIR = "/nonexistent-x11-test"
+    return module
 
 
 def talk(*messages: dict) -> dict:
@@ -728,6 +731,122 @@ class DesktopMcpTests(unittest.TestCase):
                 self.assertIsNone(server.x11_screenshot(":99", timeout=5.0))
             t2.join(timeout=5)
             self.assertIsNone(server.x11_screenshot("remote:0"))
+
+    def test_x11_fast_run_queries_geometry_focus_caps_and_button_over_socket(self):
+        import struct
+        server = load_server()
+        server.SHARED_DISPLAY = ":99"
+        wait_button = str(SERVER.with_name("wait_button.py"))
+
+        def build_setup(w, h):
+            vendor = b"TestX11!"
+            fmt = struct.pack("<BBBxxxxx", 24, 32, 32)
+            vis = struct.pack("<IBBHIIIxxxx", 0x21, 4, 8, 256, 0xFF0000, 0x00FF00, 0x0000FF)
+            depth = struct.pack("<BxHxxxx", 24, 1) + vis
+            scr = (struct.pack("<IIIIIHH", 0x100, 0, 0, 0, 0, w, h)
+                   + b"\x00" * 8
+                   + struct.pack("<IBBBB", 0x21, 0, 0, 24, 1)
+                   + depth)
+            body = struct.pack("<IIIIHHBBBBBBBBxxxx", 0, 0, 0, 0, len(vendor), 0, 1, 1, 0, 0, 32, 32, 8, 255) + vendor + fmt + scr
+            return struct.pack("<BBHHH", 1, 0, 11, 0, len(body) // 4) + body
+
+        def query_pointer_reply(mask, same_screen=1):
+            return struct.pack("<BBHIIIhhhhH6x", 1, same_screen, 1, 0, 0x100, 0, 0, 0, 0, 0, mask)
+
+        def input_focus_reply(focus):
+            return struct.pack("<BBHII", 1, 1, 1, 0, focus) + b"\x00" * 20
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="t3x11c-") as tmp:
+            sock_path = os.path.join(tmp, "X99")
+            setup_blob = build_setup(1440, 900)
+
+            def serve(handler):
+                if os.path.exists(sock_path):
+                    os.unlink(sock_path)
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(sock_path)
+                srv.listen(1)
+
+                def worker():
+                    try:
+                        conn, _ = srv.accept()
+                        with conn:
+                            conn.recv(1024)
+                            conn.sendall(setup_blob)
+                            handler(conn)
+                    finally:
+                        srv.close()
+
+                t = threading.Thread(target=worker, daemon=True)
+                t.start()
+                return t
+
+            with mock.patch.object(server, "X11_UNIX_DIR", tmp), \
+                    mock.patch.dict(os.environ, {"XAUTHORITY": os.path.join(tmp, "none")}), \
+                    mock.patch.object(subprocess, "run") as sub:
+                t = serve(lambda c: None)
+                self.assertEqual(server.run("xdotool", "getdisplaygeometry"), b"1440 900\n")
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                t = serve(lambda c: (c.recv(4), c.sendall(input_focus_reply(42))))
+                self.assertEqual(server.run("xdotool", "getwindowfocus", "-f", timeout=5), b"42\n")
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                sub.return_value = subprocess.CompletedProcess([], 0, b"1\n", b"")
+                t = serve(lambda c: (c.recv(4), c.sendall(input_focus_reply(1))))
+                self.assertEqual(server.run("xdotool", "getwindowfocus", "-f", timeout=5), b"1\n")
+                t.join(timeout=5)
+                sub.assert_called_once()
+                sub.reset_mock()
+
+                t = serve(lambda c: (c.recv(8), c.sendall(query_pointer_reply(0x0000))))
+                self.assertEqual(server.run(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10), b"")
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                sub.return_value = subprocess.CompletedProcess([], 0, b"1\n", b"")
+                t = serve(lambda c: (c.recv(8), c.sendall(query_pointer_reply(0x0002))))
+                self.assertEqual(server.run(sys.executable, "-IS", str(KEYBOARD), "clear-caps", timeout=10), b"1\n")
+                t.join(timeout=5)
+                sub.assert_called_once()
+                sub.reset_mock()
+
+                def release_second(c):
+                    c.recv(8)
+                    c.sendall(query_pointer_reply(0x0100))
+                    c.recv(8)
+                    c.sendall(query_pointer_reply(0x0000))
+
+                t = serve(release_second)
+                self.assertEqual(server.run(sys.executable, "-IS", wait_button, "1", timeout=5), b"")
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                def stay_pressed(c):
+                    while True:
+                        req = c.recv(8)
+                        if not req:
+                            break
+                        c.sendall(query_pointer_reply(0x0100))
+
+                t = serve(stay_pressed)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    server.run(sys.executable, "-IS", wait_button, "1", timeout=0.05)
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                sub.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+                t = serve(lambda c: (c.recv(8), c.sendall(query_pointer_reply(0x0000, same_screen=0))))
+                self.assertEqual(server.run(sys.executable, "-IS", wait_button, "1", timeout=5), b"")
+                t.join(timeout=5)
+                sub.assert_called_once()
+                sub.reset_mock()
+
+            with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"800 600\n", b"")) as sub:
+                self.assertEqual(server.run("xdotool", "getdisplaygeometry"), b"800 600\n")
+                sub.assert_called_once()
 
     def test_one_non_utf8_title_does_not_hide_the_other_windows(self):
         server = load_server()

@@ -222,6 +222,9 @@ def run(*args: str, timeout: float = 30) -> bytes:
     d = display()
     if args[0] == "xdotool" and args[1] != "mouseup":
         check_stop("No further input was sent.")
+    fast = _x11_fast_run(d, args, timeout)
+    if fast is not None:
+        return fast
     # xdotool reads text with the C library locale, which falls back to ASCII if SSH sent one this PC does not have.
     out = subprocess.run(args, env={**os.environ, "DISPLAY": d, "LC_ALL": "C.UTF-8"},
                          capture_output=True, timeout=timeout)
@@ -412,94 +415,221 @@ def _png_chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
 
-def x11_screenshot(d: str, timeout: float = 30.0) -> bytes | None:
-    """Grab the root window over a local X11 Unix socket and encode PNG (level 1).
-    Returns None for non-local displays, non-32bpp RGB888 visuals, or socket errors
-    so the caller can fall back to ImageMagick `import` without libX11 crash risk."""
+def _x11_recv_exact(sock: socket.socket, n: int, deadline: float) -> bytearray:
+    buf = bytearray(n)
+    mv = memoryview(buf)
+    got = 0
+    while got < n:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("X11 socket timed out")
+        sock.settimeout(rem)
+        chunk = sock.recv_into(mv[got:])
+        if not chunk:
+            raise EOFError("X11 socket closed")
+        got += chunk
+    return buf
+
+
+def _x11_connect(d: str, deadline: float) -> tuple[socket.socket, int, int, int, dict[int, int], int, tuple[int, int, int] | None] | None:
     spec = d[4:] if d.startswith("unix:") else d
     if not spec.startswith(":"):
         return None
     dnum_str, _, scr_str = spec[1:].partition(".")
-    if not dnum_str.isdigit() or (scr_str and not scr_str.isdigit()):
+    if not (dnum_str.isascii() and dnum_str.isdigit()) or (scr_str and not (scr_str.isascii() and scr_str.isdigit())):
         return None
     screen_idx = int(scr_str) if scr_str else 0
     sock_path = os.path.join(X11_UNIX_DIR, f"X{dnum_str}")
-    auth_name, auth_data = _x11_auth(dnum_str.encode())
-    deadline = time.monotonic() + timeout
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        return None
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(rem)
+        sock.connect(sock_path)
+        auth_name, auth_data = _x11_auth(dnum_str.encode())
+        an = auth_name + b"\x00" * ((-len(auth_name)) & 3)
+        ad = auth_data + b"\x00" * ((-len(auth_data)) & 3)
+        sock.sendall(struct.pack("<BxHHHHxx", ord("l"), 11, 0, len(auth_name), len(auth_data)) + an + ad)
+        status, _, _, _, add_len = struct.unpack("<BBHHH", _x11_recv_exact(sock, 8, deadline))
+        body = _x11_recv_exact(sock, add_len * 4, deadline)
+        if status != 1 or len(body) < 32:
+            sock.close()
+            return None
+        vendor_len = struct.unpack_from("<H", body, 16)[0]
+        num_screens = body[20]
+        num_formats = body[21]
+        if body[22] != 0 or screen_idx >= num_screens:
+            sock.close()
+            return None
+        off = 32 + ((vendor_len + 3) & ~3)
+        bpp_by_depth: dict[int, int] = {}
+        for _ in range(num_formats):
+            depth, bpp = body[off], body[off + 1]
+            bpp_by_depth[depth] = bpp
+            off += 8
+        root = w = h = root_depth = 0
+        masks = None
+        for idx in range(num_screens):
+            cur_root = struct.unpack_from("<I", body, off)[0]
+            cur_w, cur_h = struct.unpack_from("<HH", body, off + 20)
+            cur_visual = struct.unpack_from("<I", body, off + 32)[0]
+            cur_depth = body[off + 38]
+            ndepths = body[off + 39]
+            voff = off + 40
+            cur_masks = None
+            for _ in range(ndepths):
+                _, nvis = struct.unpack_from("<BxHxxxx", body, voff)
+                voff += 8
+                for _ in range(nvis):
+                    vid, _, _, _, rm, gm, bm = struct.unpack_from("<IBBHIIIxxxx", body, voff)
+                    if vid == cur_visual:
+                        cur_masks = (rm, gm, bm)
+                    voff += 24
+            if idx == screen_idx:
+                root, w, h, root_depth, masks = cur_root, cur_w, cur_h, cur_depth, cur_masks
+                break
+            off = voff
+        if not (0 < w <= 16384 and 0 < h <= 16384):
+            sock.close()
+            return None
+        return sock, root, w, h, bpp_by_depth, root_depth, masks
+    except (OSError, EOFError, struct.error, ValueError, IndexError):
+        sock.close()
+        return None
 
-    def recv_exact(sock: socket.socket, n: int) -> bytearray:
-        buf = bytearray(n)
-        mv = memoryview(buf)
-        got = 0
-        while got < n:
+
+def x11_display_geometry(d: str, timeout: float = 5.0) -> tuple[int, int] | None:
+    conn = _x11_connect(d, time.monotonic() + timeout)
+    if conn is None:
+        return None
+    sock, _, w, h, _, _, _ = conn
+    sock.close()
+    return w, h
+
+
+def x11_caps_lock_on(d: str, timeout: float = 5.0) -> bool | None:
+    deadline = time.monotonic() + timeout
+    conn = _x11_connect(d, deadline)
+    if conn is None:
+        return None
+    sock, root, _, _, _, _, _ = conn
+    try:
+        with sock:
             rem = deadline - time.monotonic()
             if rem <= 0:
-                raise TimeoutError("X11 screenshot timed out")
+                return None
             sock.settimeout(rem)
-            chunk = sock.recv_into(mv[got:])
-            if not chunk:
-                raise EOFError("X11 socket closed")
-            got += chunk
-        return buf
+            sock.sendall(struct.pack("<BxHI", 38, 2, root))
+            rep = _x11_recv_exact(sock, 32, deadline)
+            if rep[0] != 1:
+                return None
+            return bool(struct.unpack_from("<H", rep, 24)[0] & 0x02)
+    except (OSError, EOFError, struct.error, ValueError):
+        return None
 
+
+def x11_input_focus(d: str, timeout: float = 5.0) -> int | None:
+    deadline = time.monotonic() + timeout
+    conn = _x11_connect(d, deadline)
+    if conn is None:
+        return None
+    sock, _, _, _, _, _, _ = conn
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout)
-            sock.connect(sock_path)
-            an = auth_name + b"\x00" * ((-len(auth_name)) & 3)
-            ad = auth_data + b"\x00" * ((-len(auth_data)) & 3)
-            sock.sendall(struct.pack("<BxHHHHxx", ord("l"), 11, 0, len(auth_name), len(auth_data)) + an + ad)
-            status, _, _, _, add_len = struct.unpack("<BBHHH", recv_exact(sock, 8))
-            body = recv_exact(sock, add_len * 4)
-            if status != 1 or len(body) < 32:
+        with sock:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
                 return None
-            vendor_len = struct.unpack_from("<H", body, 16)[0]
-            num_screens = body[20]
-            num_formats = body[21]
-            if body[22] != 0 or screen_idx >= num_screens:
+            sock.settimeout(rem)
+            sock.sendall(struct.pack("<BxH", 43, 1))
+            rep = _x11_recv_exact(sock, 32, deadline)
+            if rep[0] != 1:
                 return None
-            off = 32 + ((vendor_len + 3) & ~3)
-            bpp_by_depth = {}
-            for _ in range(num_formats):
-                depth, bpp = body[off], body[off + 1]
-                bpp_by_depth[depth] = bpp
-                off += 8
-            root = w = h = 0
-            masks = None
-            root_depth = 0
-            for idx in range(num_screens):
-                cur_root = struct.unpack_from("<I", body, off)[0]
-                cur_w, cur_h = struct.unpack_from("<HH", body, off + 20)
-                cur_visual = struct.unpack_from("<I", body, off + 32)[0]
-                cur_depth = body[off + 38]
-                ndepths = body[off + 39]
-                voff = off + 40
-                cur_masks = None
-                for _ in range(ndepths):
-                    _, nvis = struct.unpack_from("<BxHxxxx", body, voff)
-                    voff += 8
-                    for _ in range(nvis):
-                        vid, _, _, _, rm, gm, bm = struct.unpack_from("<IBBHIIIxxxx", body, voff)
-                        if vid == cur_visual:
-                            cur_masks = (rm, gm, bm)
-                        voff += 24
-                if idx == screen_idx:
-                    root, w, h, root_depth, masks = cur_root, cur_w, cur_h, cur_depth, cur_masks
-                    break
-                off = voff
+            focus = struct.unpack_from("<I", rep, 8)[0]
+            return focus if focus > 1 else None
+    except (OSError, EOFError, struct.error, ValueError):
+        return None
+
+
+def x11_wait_button_release(d: str, button: int, timeout: float = 15.0) -> bool | None:
+    if not (1 <= button <= 5):
+        return None
+    deadline = time.monotonic() + timeout
+    conn = _x11_connect(d, deadline)
+    if conn is None:
+        return None
+    sock, root, _, _, _, _, _ = conn
+    bit = 1 << (7 + button)
+    req = struct.pack("<BxHI", 38, 2, root)
+    try:
+        with sock:
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise subprocess.TimeoutExpired("wait_button", timeout)
+                sock.settimeout(rem)
+                sock.sendall(req)
+                rep = _x11_recv_exact(sock, 32, deadline)
+                if rep[0] != 1 or rep[1] == 0:
+                    return None
+                if not (struct.unpack_from("<H", rep, 24)[0] & bit):
+                    return True
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise subprocess.TimeoutExpired("wait_button", timeout)
+                time.sleep(min(0.01, rem))
+    except TimeoutError:
+        raise subprocess.TimeoutExpired("wait_button", timeout) from None
+    except (OSError, EOFError, struct.error, ValueError):
+        return None
+
+
+def _x11_fast_run(d: str, args: tuple[str, ...], timeout: float) -> bytes | None:
+    if args == ("xdotool", "getdisplaygeometry"):
+        geo = x11_display_geometry(d, timeout)
+        return f"{geo[0]} {geo[1]}\n".encode() if geo is not None else None
+    if args == ("xdotool", "getwindowfocus", "-f"):
+        focus = x11_input_focus(d, timeout)
+        return f"{focus}\n".encode() if focus is not None else None
+    if len(args) == 4 and args[:2] == (sys.executable, "-IS"):
+        base = os.path.dirname(__file__)
+        if args[2] == os.path.join(base, "wait_button.py") and args[3] in ("1", "2", "3", "4", "5"):
+            if x11_wait_button_release(d, int(args[3]), timeout):
+                return b""
+        elif args[2] == os.path.join(base, "x11_keyboard.py") and args[3] == "clear-caps":
+            if x11_caps_lock_on(d, timeout) is False:
+                return b""
+    return None
+
+
+def x11_screenshot(d: str, timeout: float = 30.0) -> bytes | None:
+    """Grab the root window over a local X11 Unix socket and encode PNG (level 1).
+    Returns None for non-local displays, non-32bpp RGB888 visuals, or socket errors
+    so the caller can fall back to ImageMagick `import` without libX11 crash risk."""
+    deadline = time.monotonic() + timeout
+    conn = _x11_connect(d, deadline)
+    if conn is None:
+        return None
+    sock, root, w, h, bpp_by_depth, root_depth, masks = conn
+    try:
+        with sock:
             if bpp_by_depth.get(root_depth) != 32 or masks != (0xFF0000, 0x00FF00, 0x0000FF):
                 return None
-            if not (0 < w <= 16384 and 0 < h <= 16384 and w * h <= 33_554_304):
+            if w * h > 33_554_304:
                 return None
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            sock.settimeout(rem)
             sock.sendall(struct.pack("<BBHIhhHHI", 73, 2, 5, root, 0, 0, w, h, 0xFFFFFFFF))
-            rep = recv_exact(sock, 32)
+            rep = _x11_recv_exact(sock, 32, deadline)
             if rep[0] != 1:
                 return None
             reply_bytes = struct.unpack_from("<I", rep, 4)[0] * 4
             expected = w * h * 4
             if reply_bytes < expected or reply_bytes > expected + 4096:
                 return None
-            raw = recv_exact(sock, reply_bytes)
+            raw = _x11_recv_exact(sock, reply_bytes, deadline)
     except (OSError, EOFError, struct.error, ValueError, IndexError):
         return None
     if len(raw) > expected:

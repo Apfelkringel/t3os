@@ -181,6 +181,11 @@ even if older release notes say to look in `managed_config.toml`.
   Install `usr/local/lib/t3os/desktop_mcp.py`, `usr/local/bin/t3os`, `usr/local/bin/t3os-doctor`,
   and `etc/sysctl.d/90-t3os.conf`. Apply sysctl live with `sudo sysctl -p /etc/sysctl.d/90-t3os.conf`.
   New MCP sessions use the direct X11 socket screenshot path automatically.
+- **Direct X11 input queries, zero-stat `/tmp` entry-limit exit, faster screen poll, and TCP BBR.**
+  Install `usr/local/lib/t3os/desktop_mcp.py`, `usr/local/bin/t3os-doctor`, `usr/local/bin/t3os-space`,
+  `etc/modules-load.d/90-t3os-bbr.conf`, and `etc/sysctl.d/90-t3os.conf`. Load modules and apply sysctl
+  live with `sudo modprobe sch_fq tcp_bbr && sudo sysctl -p /etc/sysctl.d/90-t3os.conf`. Restart
+  `t3os-spaced` only when `t3os-space list` is empty (or put it under `pending`).
 
 **Never do these:**
 

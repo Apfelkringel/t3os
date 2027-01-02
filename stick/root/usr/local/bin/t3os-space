@@ -419,10 +419,10 @@ class Spaces:
                  "-AcceptSetDesktopSize=0",  # a viewer must not change the size under the agent
                  "-desktop", f"{os.uname().nodename} space {n}",
                  *(["-rendernode", gpu[0]] if gpu else []), options=(f"--unit={x_unit}",))
-        for _ in range(100):
+        for _ in range(500):
             if x_runs(n):
                 break
-            time.sleep(0.1)
+            time.sleep(0.02)
         else:
             if subprocess.run(["systemctl", "--user", "is-active", "--quiet", x_unit]).returncode in (3, 4):
                 raise RuntimeError(f"the X server of {display(n)} did not start. Try again for another screen. "

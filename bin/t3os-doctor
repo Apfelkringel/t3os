@@ -1801,38 +1801,48 @@ def tmp_usage(root: Path, deadline_s: float = 2.0) -> Tuple[int, int, int, bool,
     hit_limit = False
     timed_out = False
     deadline = monotonic() + deadline_s
-    stack: List[str] = []
-    deferred: List[str] = []
+    top_entries = []
     with contextlib.suppress(OSError), os.scandir(root) as it:
         for entry in it:
             entries += 1
             name = entry.name
             if name == "node-compile-cache" or name.startswith(TMP_CLEAN_PREFIXES):
                 cleanable += 1
+            if entries < TMP_WARN_ENTRIES:
+                top_entries.append(entry)
+            elif entries == TMP_WARN_ENTRIES:
+                top_entries.clear()
             if entries % 512 == 0 and monotonic() > deadline:
                 timed_out = True
                 break
-            if hit_limit or entries >= TMP_WARN_ENTRIES:
-                continue
-            try:
-                st = entry.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            if st.st_dev != root_dev:
-                continue
-            if is_dir(st.st_mode):
-                if name == "node-compile-cache":
-                    deferred.append(entry.path)
-                else:
-                    stack.append(entry.path)
+    if entries >= TMP_WARN_ENTRIES or timed_out:
+        return entries, cleanable, 0, False, timed_out
+    stack: List[str] = []
+    deferred: List[str] = []
+    for idx, entry in enumerate(top_entries, 1):
+        if idx % 512 == 0 and monotonic() > deadline:
+            timed_out = True
+            break
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if st.st_dev != root_dev:
+            continue
+        if is_dir(st.st_mode):
+            if entry.name == "node-compile-cache":
+                deferred.append(entry.path)
             else:
-                total += st.st_size
-                if total >= TMP_WARN_BYTES:
-                    hit_limit = True
-    if deferred and not hit_limit and entries < TMP_WARN_ENTRIES:
+                stack.append(entry.path)
+        else:
+            total += st.st_size
+            if total >= TMP_WARN_BYTES:
+                hit_limit = True
+                break
+    if deferred and not hit_limit and not timed_out:
         stack = deferred + stack
     seen = 0
-    while stack and not timed_out and not hit_limit and entries < TMP_WARN_ENTRIES:
+    while stack and not timed_out and not hit_limit:
         if monotonic() > deadline:
             timed_out = True
             break
