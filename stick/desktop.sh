@@ -48,7 +48,7 @@ COPYFILE_DISABLE=1 tar -C "$here/root" -cf - \
   etc/systemd/user/app-com.google.Chrome-.scope.d/90-limit.conf \
   etc/systemd/user/t3os-space-.slice.d/90-limit.conf usr/local/bin/t3os-space \
   etc/systemd/user/t3os-spaced.service \
-  usr/local/sbin/t3os-desktop-setup usr/local/lib/t3os/packages.sh usr/local/bin/t3os etc/codex/hooks.json \
+  usr/local/sbin/t3os-desktop-setup usr/local/lib/t3os/packages.sh usr/local/bin/t3os usr/local/lib/t3os/cli.py etc/codex/hooks.json \
   usr/local/lib/t3os/desktop_mcp.py usr/local/lib/t3os/wait_button.py \
   usr/local/lib/t3os/x11_keyboard.py \
   usr/local/lib/t3os/agent-shell.sh usr/local/lib/t3os/screen-app etc/claude-code/managed-settings.json \

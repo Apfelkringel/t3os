@@ -2114,6 +2114,72 @@ class UpdateTests(CommandTests):
             _, latest_fast, _, _ = t3os.scan_dir_stats(root, abort_newer_than=now - 3 * 86400)
         self.assertGreater(latest_fast, now - 3 * 86400)
 
+        src = self.tmp / "sample_cli.py"
+        src.write_text("VALUE = 41\n")
+        fake_home = self.tmp / "pyc-home"
+        fake_home.mkdir(mode=0o700)
+        os.chmod(fake_home, 0o700)
+        parent_t3os = fake_home / ".cache/t3os"
+        parent_t3os.mkdir(parents=True)
+        os.chmod(fake_home / ".cache", 0o700)
+        os.chmod(parent_t3os, 0o775)
+        cache_dir = parent_t3os / "pyc"
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}):
+            code1 = t3os._load_code(str(src), str(cache_dir))
+            ns = {}
+            exec(code1, ns)
+            self.assertEqual(ns["VALUE"], 41)
+            cached = list(cache_dir.glob("*.pyc"))
+            self.assertEqual(len(cached), 1)
+            self.assertEqual(cached[0].stat().st_mode & 0o777, 0o600)
+            self.assertEqual(cache_dir.stat().st_mode & 0o777, 0o700)
+
+            with mock.patch("builtins.compile", side_effect=AssertionError("should hit pyc cache")):
+                code2 = t3os._load_code(str(src), str(cache_dir))
+            ns2 = {}
+            exec(code2, ns2)
+            self.assertEqual(ns2["VALUE"], 41)
+
+            src.write_text("VALUE = 420\n")
+            code3 = t3os._load_code(str(src), str(cache_dir))
+            ns3 = {}
+            exec(code3, ns3)
+            self.assertEqual(ns3["VALUE"], 420)
+
+            cached[0].write_bytes(b"corrupt")
+            code4 = t3os._load_code(str(src), str(cache_dir))
+            ns4 = {}
+            exec(code4, ns4)
+            self.assertEqual(ns4["VALUE"], 420)
+
+            evil = self.tmp / "evil.pyc"
+            evil.write_bytes(cached[0].read_bytes())
+            cached[0].unlink()
+            cached[0].symlink_to(evil)
+            with mock.patch("builtins.compile", wraps=compile) as spy_compile:
+                t3os._load_code(str(src), str(cache_dir))
+                spy_compile.assert_called_once()
+
+            bad_dir = fake_home / "world-writable"
+            bad_dir.mkdir(mode=0o777)
+            os.chmod(bad_dir, 0o777)
+            with mock.patch("builtins.compile", wraps=compile) as spy_compile:
+                t3os._load_code(str(src), str(bad_dir))
+                spy_compile.assert_called_once()
+            self.assertEqual(list(bad_dir.iterdir()), [])
+
+            os.chmod(fake_home, 0o755)
+            unshielded_grp = fake_home / "shared-grp"
+            unshielded_grp.mkdir()
+            os.chmod(unshielded_grp, 0o775)
+            with mock.patch.object(t3os, "_private_group", return_value=False):
+                self.assertFalse(t3os._safe_cache_dir(str(unshielded_grp / "pyc"), os.getuid()))
+            os.chmod(fake_home, 0o700)
+
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}), \
+                mock.patch.object(t3os.os, "getuid", return_value=os.getuid() + 1):
+            self.assertFalse(t3os._safe_cache_dir(str(cache_dir), os.getuid() + 1))
+
         for argv, attrs in (
             (["update", "--notice"], {"verb": "update", "action": "show", "text": None, "notice": True, "run": t3os.update}),
             (["update", "start", "a" * 40], {"verb": "update", "action": "start", "text": "a" * 40, "notice": False, "run": t3os.update}),

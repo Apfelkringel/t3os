@@ -587,6 +587,37 @@ def x11_wait_button_release(d: str, button: int, timeout: float = 15.0) -> bool 
         return None
 
 
+def x11_mouse_move(d: str, x: int, y: int, timeout: float = 30.0) -> bool | None:
+    if not (0 <= x <= 32767 and 0 <= y <= 32767):
+        return None
+    deadline = time.monotonic() + timeout
+    conn = _x11_connect(d, deadline)
+    if conn is None:
+        return None
+    sock, root, _, _, _, _, _ = conn
+    try:
+        with sock:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            sock.settimeout(rem)
+            sock.sendall(struct.pack("<BxHHxx", 98, 4, 5) + b"XTEST\x00\x00\x00")
+            rep = _x11_recv_exact(sock, 32, deadline)
+            if rep[0] != 1 or rep[8] != 1:
+                return None
+            major = rep[9]
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
+            sock.settimeout(rem)
+            fake = struct.pack("<BBHBB2xII8xhh7xB", major, 2, 9, 6, 0, 0, root, x, y, 0)
+            sock.sendall(fake + struct.pack("<BxH", 43, 1))
+            sync = _x11_recv_exact(sock, 32, deadline)
+            return sync[0] == 1
+    except (OSError, EOFError, struct.error, ValueError):
+        return None
+
+
 def _x11_fast_run(d: str, args: tuple[str, ...], timeout: float) -> bytes | None:
     if args == ("xdotool", "getdisplaygeometry"):
         geo = x11_display_geometry(d, timeout)
@@ -594,6 +625,10 @@ def _x11_fast_run(d: str, args: tuple[str, ...], timeout: float) -> bytes | None
     if args == ("xdotool", "getwindowfocus", "-f"):
         focus = x11_input_focus(d, timeout)
         return f"{focus}\n".encode() if focus is not None else None
+    if len(args) == 4 and args[:2] == ("xdotool", "mousemove"):
+        if args[2].isascii() and args[2].isdigit() and args[3].isascii() and args[3].isdigit():
+            if x11_mouse_move(d, int(args[2]), int(args[3]), timeout):
+                return b""
     if len(args) == 4 and args[:2] == (sys.executable, "-IS"):
         base = os.path.dirname(__file__)
         if args[2] == os.path.join(base, "wait_button.py") and args[3] in ("1", "2", "3", "4", "5"):
