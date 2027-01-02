@@ -34,7 +34,6 @@ import stat
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -441,6 +440,79 @@ def boot_kernel(box: Box) -> Result:
     return OK, platform.release()
 
 
+_HTTP_MONTHS = {
+    "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+    "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+}
+_HTTP_GMT_DATE = re.compile(r"^[A-Z][a-z]{2}, (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$")
+
+
+def parse_http_date(raw: str) -> datetime:
+    match = _HTTP_GMT_DATE.match(raw)
+    if match:
+        day, mon, year, hour, minute, sec = match.groups()
+        month = _HTTP_MONTHS.get(mon)
+        if month is not None:
+            return datetime(int(year), month, int(day), int(hour), int(minute), int(sec), tzinfo=timezone.utc)
+    import email.utils
+    try:
+        return email.utils.parsedate_to_datetime(raw)
+    except TypeError as err:
+        raise ValueError(f"invalid HTTP date: {raw!r}") from err
+
+
+def run_parallel(items: List, fn: Callable, max_workers: int, *, catch: bool = False) -> List:
+    """Run fn(item) across up to max_workers daemon threads without importing concurrent.futures."""
+    if not items:
+        return []
+    n = min(max(1, max_workers), len(items))
+    if n == 1:
+        out = []
+        for item in items:
+            if catch:
+                try:
+                    out.append((True, fn(item)))
+                except Exception as err:
+                    out.append((False, err))
+            else:
+                out.append(fn(item))
+        return out
+    import queue
+    import threading
+    work: queue.SimpleQueue = queue.SimpleQueue()
+    for idx, item in enumerate(items):
+        work.put((idx, item))
+    for _ in range(n):
+        work.put(None)
+    results: List = [None] * len(items)
+    errors: List[BaseException] = []
+
+    def worker() -> None:
+        while True:
+            task = work.get()
+            if task is None:
+                return
+            idx, item = task
+            try:
+                val = fn(item)
+            except Exception as err:
+                if catch:
+                    results[idx] = (False, err)
+                else:
+                    errors.append(err)
+            else:
+                results[idx] = (True, val) if catch else val
+
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise errors[0]
+    return results
+
+
 @check("boot", "clock")
 def boot_clock(box: Box) -> Result:
     """Offset from the HTTP Date header of a reliable host. Error is about 0.5 s."""
@@ -454,9 +526,8 @@ def boot_clock(box: Box) -> Result:
         if rc != 0 or not timing or len(dates) != 1 or (ages and [a.strip() for a in ages] != ["0"]):
             continue
         try:
-            import email.utils
             local = start + (float(timing.group(1)) + float(timing.group(2))) / 2
-            remote = email.utils.parsedate_to_datetime(dates[0].strip())
+            remote = parse_http_date(dates[0].strip())
             if remote.tzinfo is None:
                 continue
             offset = local - (remote.timestamp() + 0.5)
@@ -1142,6 +1213,114 @@ def screen_browser(box: Box) -> Result:
     return OK, what + " headless click passed" + (f" ({revisions} revisions installed)" if revisions > 1 else "")
 
 
+def _cdp_http_get_json(port: int, path: str, timeout: float = 2.0) -> Tuple[bool, bool, object]:
+    """Direct loopback HTTP/1.1 GET for CDP without importing urllib.request.
+    Returns (connected, got_http, parsed_json_or_None)."""
+    deadline = time.monotonic() + timeout
+    try:
+        conn = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    except OSError:
+        return False, False, None
+
+    def recv_more(limit: int) -> bytes:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError("CDP socket timed out")
+        conn.settimeout(rem)
+        return conn.recv(limit)
+
+    try:
+        with conn:
+            req = f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode("ascii")
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return True, False, None
+            conn.settimeout(rem)
+            conn.sendall(req)
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                if len(buf) >= 16384:
+                    return True, False, None
+                chunk = recv_more(min(4096, 16384 - len(buf)))
+                if not chunk:
+                    return True, False, None
+                buf += chunk
+            hdr_end = buf.index(b"\r\n\r\n")
+            header_bytes = bytes(buf[:hdr_end])
+            body = bytearray(buf[hdr_end + 4:])
+            lines = header_bytes.decode("iso-8859-1", errors="replace").split("\r\n")
+            parts = lines[0].split(None, 2) if lines else []
+            if len(parts) < 2 or not parts[0].startswith("HTTP/") or not (parts[1].isascii() and parts[1].isdigit()):
+                return True, False, None
+            if int(parts[1]) != 200:
+                return True, True, None
+            headers: Dict[str, str] = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+            if "chunked" in headers.get("transfer-encoding", "").lower():
+                out = bytearray()
+                pos = 0
+                while True:
+                    while True:
+                        eol = body.find(b"\r\n", pos)
+                        if eol >= 0:
+                            break
+                        if len(body) - pos > 1024:
+                            return True, True, None
+                        chunk = recv_more(4096)
+                        if not chunk:
+                            return True, True, None
+                        body += chunk
+                    size_hex = bytes(body[pos:eol]).split(b";", 1)[0].strip()
+                    try:
+                        csize = int(size_hex, 16)
+                    except ValueError:
+                        return True, True, None
+                    pos = eol + 2
+                    if csize == 0:
+                        break
+                    if csize < 0 or len(out) + csize > 65536:
+                        return True, True, None
+                    while len(body) < pos + csize + 2:
+                        chunk = recv_more(min(16384, pos + csize + 2 - len(body)))
+                        if not chunk:
+                            return True, True, None
+                        body += chunk
+                    if body[pos + csize:pos + csize + 2] != b"\r\n":
+                        return True, True, None
+                    out += body[pos:pos + csize]
+                    pos += csize + 2
+                payload = bytes(out)
+            elif "content-length" in headers:
+                try:
+                    clen = int(headers["content-length"])
+                except ValueError:
+                    return True, True, None
+                if clen < 0 or clen > 65536:
+                    return True, True, None
+                while len(body) < clen:
+                    chunk = recv_more(min(16384, clen - len(body)))
+                    if not chunk:
+                        return True, True, None
+                    body += chunk
+                payload = bytes(body[:clen])
+            else:
+                while len(body) < 65536:
+                    chunk = recv_more(min(16384, 65536 - len(body)))
+                    if not chunk:
+                        break
+                    body += chunk
+                payload = bytes(body[:65536])
+    except OSError:
+        return True, False, None
+    try:
+        return True, True, json.loads(payload.decode("utf-8", errors="replace"))
+    except ValueError:
+        return True, True, None
+
+
 @check("screen", "agent-browser")
 def screen_agent_browser(box: Box) -> Result:
     if box.linux:
@@ -1152,31 +1331,26 @@ def screen_agent_browser(box: Box) -> Result:
             host, sep, port = fields[3].rpartition(":")
             if sep and port == str(CDP_PORT) and not loopback_host(host):
                 return FAIL, f"CDP on port {CDP_PORT} listens outside loopback ({host})"
-    try:
-        import urllib.request
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=2) as reply:
-            if reply.status == 200:
-                data = json.loads(reply.read(65536).decode("utf-8", errors="replace"))
-                if isinstance(data, dict) and ("Browser" in data or "webSocketDebuggerUrl" in data):
-                    browser = str(data.get("Browser") or "").strip()
-                    suffix = f" ({browser})" if browser else ""
-                    return OK, f"CDP on 127.0.0.1:{CDP_PORT}{suffix}"
-        return WARN, f"port {CDP_PORT} answered, but not with CDP /json/version"
-    except (OSError, ValueError):
-        pass
-    try:
-        with socket.create_connection(("127.0.0.1", CDP_PORT), timeout=2):
-            return WARN, f"port {CDP_PORT} is open, but did not answer CDP /json/version"
-    except OSError:
+    connected, got_http, data = _cdp_http_get_json(CDP_PORT, "/json/version", timeout=2.0)
+    if not connected:
         return WARN, f"no persistent agent browser (CDP on :{CDP_PORT}); run: t3os browser start"
+    if isinstance(data, dict) and ("Browser" in data or "webSocketDebuggerUrl" in data):
+        browser = str(data.get("Browser") or "").strip()
+        suffix = f" ({browser})" if browser else ""
+        return OK, f"CDP on 127.0.0.1:{CDP_PORT}{suffix}"
+    if got_http:
+        return WARN, f"port {CDP_PORT} answered, but not with CDP /json/version"
+    return WARN, f"port {CDP_PORT} is open, but did not answer CDP /json/version"
 
 
 def loopback_host(host: str) -> bool:
     """Whether an `ss` local address listens on loopback only."""
+    stripped = host.split("%", 1)[0].strip("[]")
+    if stripped in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return True
     import ipaddress
     try:
-        addr = ipaddress.ip_address(host.split("%", 1)[0].strip("[]"))
+        addr = ipaddress.ip_address(stripped)
     except ValueError:
         return False
     return addr.is_loopback or bool(getattr(addr, "ipv4_mapped", None) and addr.ipv4_mapped.is_loopback)
@@ -1257,8 +1431,7 @@ def screen_spaces(box: Box) -> Result:
     if not live:
         return OK, "daemon answered, no private screens to probe"
     # Never create a space here. That would also publish a VNC port.
-    with ThreadPoolExecutor(4) as pool:
-        errors = list(pool.map(lambda n: x11_error(f":{100 + int(n)}", box.env), live))
+    errors = run_parallel(list(live), lambda n: x11_error(f":{100 + int(n)}", box.env), 4)
     if any(errors):
         return FAIL, "; ".join(filter(None, errors))
     return OK, f"private screens answering X11: {len(live)}"
@@ -2184,17 +2357,14 @@ def probe(plain: Optional[Dict[str, str]] = None) -> dict:
     results: Dict[str, Result] = {}
     workers = min(16, max(8, (os.cpu_count() or 4) * 2))
     ordered = sorted(CHECKS, key=lambda item: (item[0], item[1]) not in SLOW_CHECKS)
-    with ThreadPoolExecutor(workers) as pool:
-        futures = {f"{g}.{n}": pool.submit(fn, box) for g, n, fn in ordered}
-        for g, n, _ in CHECKS:
-            key = f"{g}.{n}"
-            future = futures[key]
-            try:
-                results[key] = future.result()
-            except Exception as error:  # one broken check must not hide the others
-                results[key] = (FAIL, f"check crashed: {error!r}")
-            if key in NOT_BUILT and results[key][0] != OK and MANIFEST.is_file():
-                results[key] = (SKIP, "not built yet: " + results[key][1])
+    outcomes = run_parallel(ordered, lambda item: item[2](box), workers, catch=True)
+    by_key = {f"{g}.{n}": out for (g, n, _), out in zip(ordered, outcomes)}
+    for g, n, _ in CHECKS:
+        key = f"{g}.{n}"
+        ok, val = by_key[key]
+        results[key] = val if ok else (FAIL, f"check crashed: {val!r}")
+        if key in NOT_BUILT and results[key][0] != OK and MANIFEST.is_file():
+            results[key] = (SKIP, "not built yet: " + results[key][1])
     return {"hostname": socket.gethostname(), "os": f"{box.system} {platform.release()}",
             "user": box.user.pw_name, "checks": {k: {"status": s, "detail": d} for k, (s, d) in results.items()}}
 
@@ -2465,8 +2635,7 @@ def main() -> int:
         if len(targets) == 1:
             hosts = [check_one(targets[0])]
         else:
-            with ThreadPoolExecutor(len(targets)) as pool:
-                hosts = list(pool.map(check_one, targets))
+            hosts = run_parallel(targets, check_one, len(targets))
     finally:
         if old_cwd is not None:
             with contextlib.suppress(OSError):

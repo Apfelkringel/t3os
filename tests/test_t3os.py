@@ -1383,8 +1383,25 @@ class UpdateTests(CommandTests):
                 (("uv", "uvx"), "999999 python3 -c 'import uv'\n", False),
                 (("npm", "npx", "vp"), f"{os.getpid()} npm install\n999999 python3 app.py\n", False),
             ):
-                with mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
+                with mock.patch.object(t3os, "PROC_ROOT", self.tmp / "no-proc"), \
+                        mock.patch.object(t3os.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ps_out, "")):
                     self.assertEqual(t3os.any_process_running(names), expected, (names, ps_out))
+
+            fake_proc = self.tmp / "fake-proc"
+            (fake_proc / "self").mkdir(parents=True)
+            (fake_proc / "self/cmdline").write_bytes(b"python3\x00test\x00")
+            (fake_proc / str(os.getpid())).mkdir()
+            (fake_proc / str(os.getpid()) / "cmdline").write_bytes(b"git\x00status\x00")
+            (fake_proc / "999991").mkdir()
+            (fake_proc / "999991/cmdline").write_bytes(b"/usr/bin/env\x00-S\x00node -r x uv-cli.js\x00")
+            (fake_proc / "999992").mkdir()
+            (fake_proc / "999992/cmdline").write_bytes(b"python3.14t\x00-m\x00pnpm\x00install\x00")
+            with mock.patch.object(t3os, "PROC_ROOT", fake_proc), \
+                    mock.patch.object(t3os.subprocess, "run", side_effect=AssertionError("ps should not run")):
+                self.assertFalse(t3os.any_process_running(("git",)))
+                self.assertTrue(t3os.any_process_running(("uv", "uvx")))
+                self.assertTrue(t3os.any_process_running(("pnpm",)))
+                self.assertFalse(t3os.any_process_running(("npm",)))
 
             # Non-UTF-8 output from a cache pruner must not raise UnicodeDecodeError and abort clean --apply.
             bad_utf8_bin = self.tmp / "badutf8bin"
@@ -1661,7 +1678,7 @@ class UpdateTests(CommandTests):
             '  enable) echo 1 >"$STATE_FILE" ;;\n'
             '  stop) rm -f "$STATE_FILE" ;;\n'
             '  is-active) [ -f "$STATE_FILE" ] ;;\n'
-            '  show) echo "${MAIN_PID:-4242}" ;;\n'
+            '  show) if [ -f "$STATE_FILE" ]; then printf "ActiveState=active\\nMainPID=%s\\n" "${MAIN_PID:-4242}"; else printf "ActiveState=inactive\\nMainPID=0\\n"; fi ;;\n'
             'esac\n'
         )
         (fake / "systemctl").chmod(0o755)
@@ -2091,6 +2108,11 @@ class UpdateTests(CommandTests):
         self.assertEqual((total, latest), (expected_total, expected_latest))
         self.assertEqual((stale_bytes, stale_files), (120, 1))
         self.assertEqual(t3os.path_size_and_latest_mtime(f_old), (120, f_old.lstat().st_mtime))
+
+        os.utime(root, (fresh_t, fresh_t))
+        with mock.patch.object(t3os.os, "scandir", side_effect=AssertionError("should short-circuit")):
+            _, latest_fast, _, _ = t3os.scan_dir_stats(root, abort_newer_than=now - 3 * 86400)
+        self.assertGreater(latest_fast, now - 3 * 86400)
 
         for argv, attrs in (
             (["update", "--notice"], {"verb": "update", "action": "show", "text": None, "notice": True, "run": t3os.update}),

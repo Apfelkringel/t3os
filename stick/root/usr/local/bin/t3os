@@ -88,6 +88,7 @@ CACHE_PRUNERS = (
     ("npm", ["npm", "cache", "clean", "--force"], ("npm", "npx", "vp")),
 )
 CLEAN_TMP = Path("/tmp")
+PROC_ROOT = Path("/proc")
 CLEAN_DEAD_BROWSER_PREFIXES = (
     "playwright_chromiumdev_profile-",
     "playwright_firefoxdev_profile-",
@@ -1500,15 +1501,19 @@ def browser_service_owns_cdp() -> Tuple[bool, str]:
     port = browser_port()
     if not shutil.which("systemctl") or not shutil.which("ss"):
         return False, f"cannot verify {BROWSER_UNIT} ownership of 127.0.0.1:{port} without systemctl and ss"
-    if not browser_service_active():
-        return False, f"{BROWSER_UNIT} is not active"
     try:
-        main_pid = subprocess.run(
-            ["systemctl", "--user", "show", BROWSER_UNIT, "-p", "MainPID", "--value"],
+        show_proc = subprocess.run(
+            ["systemctl", "--user", "show", BROWSER_UNIT, "-p", "ActiveState", "-p", "MainPID"],
             capture_output=True, text=True, timeout=10,
-        ).stdout.strip()
+        )
     except (OSError, subprocess.TimeoutExpired):
-        main_pid = ""
+        return False, f"{BROWSER_UNIT} is not active"
+    if show_proc.returncode != 0:
+        return False, f"{BROWSER_UNIT} is not active"
+    props = dict(line.split("=", 1) for line in show_proc.stdout.splitlines() if "=" in line)
+    if props.get("ActiveState") not in ("active", "reloading"):
+        return False, f"{BROWSER_UNIT} is not active"
+    main_pid = props.get("MainPID", "").strip()
     try:
         proc = subprocess.run(["ss", "-ltnpH", f"sport = :{port}"], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
@@ -1924,7 +1929,8 @@ def path_is_held(target: Path, held: List[str]) -> bool:
 
 
 def scan_dir_stats(path: Path, *, uid: Optional[int] = None, stale_before: Optional[float] = None,
-                   held_set: Optional[set] = None) -> Tuple[int, float, int, int]:
+                   held_set: Optional[set] = None,
+                   abort_newer_than: Optional[float] = None) -> Tuple[int, float, int, int]:
     try:
         st = path.lstat()
     except OSError:
@@ -1938,7 +1944,10 @@ def scan_dir_stats(path: Path, *, uid: Optional[int] = None, stale_before: Optio
     stale_files = 0
     if not is_dir(st.st_mode):
         return total, latest, 0, 0
+    if abort_newer_than is not None and latest > abort_newer_than:
+        return total, latest, 0, 0
     count_stale = uid is not None and stale_before is not None and held_set is not None
+    check_held = bool(held_set)
     stack: List[Tuple[str, bool]] = [(str(path), True)]
     while stack:
         cur, is_top = stack.pop()
@@ -1949,14 +1958,17 @@ def scan_dir_stats(path: Path, *, uid: Optional[int] = None, stale_before: Optio
                 except OSError:
                     continue
                 total += fst.st_size
-                if fst.st_mtime > latest:
-                    latest = fst.st_mtime
+                mtime = fst.st_mtime
+                if mtime > latest:
+                    latest = mtime
+                    if abort_newer_than is not None and latest > abort_newer_than:
+                        return total, latest, 0, 0
                 mode = fst.st_mode
                 if is_dir(mode):
                     stack.append((entry.path, False))
                 elif (is_top and count_stale and is_reg(mode)
-                      and fst.st_uid == uid and fst.st_mtime <= stale_before
-                      and entry.path not in held_set):
+                      and fst.st_uid == uid and mtime <= stale_before
+                      and (not check_held or entry.path not in held_set)):
                     stale_bytes += fst.st_size
                     stale_files += 1
     return total, latest, stale_bytes, stale_files
@@ -1967,18 +1979,120 @@ def path_size_and_latest_mtime(path: Path) -> Tuple[int, float]:
     return total, latest
 
 
+def _argv_matches_process(argv: List[str], wanted: set, script_names: set, runners: set) -> bool:
+    shlex_mod = None
+    while argv and Path(argv[0]).name == "env":
+        argv = argv[1:]
+        while argv:
+            tok = argv[0]
+            if tok == "--":
+                argv = argv[1:]
+                break
+            if tok in ("-u", "--unset", "-C", "--chdir"):
+                argv = argv[2:]
+                continue
+            if tok in ("-S", "--split-string"):
+                if len(argv) < 2:
+                    argv = []
+                    break
+                if shlex_mod is None:
+                    import shlex as shlex_mod
+                try:
+                    expanded = shlex_mod.split(argv[1])
+                except ValueError:
+                    expanded = argv[1].split()
+                argv = expanded + argv[2:]
+                continue
+            if tok.startswith("-S") and len(tok) > 2:
+                if shlex_mod is None:
+                    import shlex as shlex_mod
+                try:
+                    expanded = shlex_mod.split(tok[2:])
+                except ValueError:
+                    expanded = tok[2:].split()
+                argv = expanded + argv[1:]
+                continue
+            if tok.startswith("--split-string="):
+                payload = tok.partition("=")[2]
+                if shlex_mod is None:
+                    import shlex as shlex_mod
+                try:
+                    expanded = shlex_mod.split(payload)
+                except ValueError:
+                    expanded = payload.split()
+                argv = expanded + argv[1:]
+                continue
+            if tok.startswith("-") or "=" in tok:
+                argv = argv[1:]
+                continue
+            break
+    if not argv:
+        return False
+    first = Path(argv[0]).name
+    if first in wanted:
+        return True
+    if first in runners:
+        for tok in argv[1:]:
+            if tok in ("-e", "--eval", "-p", "--print", "--"):
+                break
+            if tok.startswith("-"):
+                continue
+            if Path(tok).name in script_names:
+                return True
+    elif first == "python" or re.fullmatch(r"python3(?:\.\d+)?t?", first):
+        idx = 1
+        while idx < len(argv):
+            tok = argv[idx]
+            if tok == "-m":
+                if idx + 1 < len(argv) and argv[idx + 1].split(".", 1)[0] in wanted:
+                    return True
+                break
+            if tok.startswith("-m") and len(tok) > 2:
+                if tok[2:].split(".", 1)[0] in wanted:
+                    return True
+                break
+            if tok in ("-c", "--") or not tok.startswith("-"):
+                break
+            if tok in ("-W", "-X", "--check-hash-based-pycs"):
+                idx += 2
+                continue
+            idx += 1
+    return False
+
+
 def any_process_running(names: Tuple[str, ...]) -> bool:
     """True when any other running process matches names by command, runner, or `python -m`."""
+    self_pid = str(os.getpid())
+    wanted = set(names)
+    script_names = wanted | {f"{n}-cli.js" for n in wanted} | {f"{n}.js" for n in wanted} | {f"{n}.cjs" for n in wanted}
+    runners = {"node", "nodejs", "bun", "corepack"}
+    if (PROC_ROOT / "self/cmdline").is_file():
+        name_bytes = tuple(n.encode() for n in names)
+        try:
+            with os.scandir(PROC_ROOT) as entries:
+                for entry in entries:
+                    pid_str = entry.name
+                    if not (pid_str.isascii() and pid_str.isdigit()) or pid_str == self_pid:
+                        continue
+                    try:
+                        with open(os.path.join(entry.path, "cmdline"), "rb") as fh:
+                            raw = fh.read()
+                    except OSError:
+                        continue
+                    if not raw or not any(nb in raw for nb in name_bytes):
+                        continue
+                    argv = [part.decode("utf-8", errors="replace") for part in raw.rstrip(b"\x00").split(b"\x00") if part]
+                    if _argv_matches_process(argv, wanted, script_names, runners):
+                        return True
+            return False
+        except OSError:
+            pass
     try:
         proc = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, errors="replace", timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return True
     if proc.returncode != 0:
         return True
-    self_pid = str(os.getpid())
-    wanted = set(names)
-    script_names = wanted | {f"{n}-cli.js" for n in wanted} | {f"{n}.js" for n in wanted} | {f"{n}.cjs" for n in wanted}
-    runners = {"node", "nodejs", "bun", "corepack"}
     shlex_mod = None
     for line in proc.stdout.splitlines():
         raw = line.strip()
@@ -1995,76 +2109,8 @@ def any_process_running(names: Tuple[str, ...]) -> bool:
             argv = shlex_mod.split(rest)
         except ValueError:
             argv = rest.split()
-        while argv and Path(argv[0]).name == "env":
-            argv = argv[1:]
-            while argv:
-                tok = argv[0]
-                if tok == "--":
-                    argv = argv[1:]
-                    break
-                if tok in ("-u", "--unset", "-C", "--chdir"):
-                    argv = argv[2:]
-                    continue
-                if tok in ("-S", "--split-string"):
-                    if len(argv) < 2:
-                        argv = []
-                        break
-                    try:
-                        expanded = shlex_mod.split(argv[1])
-                    except ValueError:
-                        expanded = argv[1].split()
-                    argv = expanded + argv[2:]
-                    continue
-                if tok.startswith("-S") and len(tok) > 2:
-                    try:
-                        expanded = shlex_mod.split(tok[2:])
-                    except ValueError:
-                        expanded = tok[2:].split()
-                    argv = expanded + argv[1:]
-                    continue
-                if tok.startswith("--split-string="):
-                    payload = tok.partition("=")[2]
-                    try:
-                        expanded = shlex_mod.split(payload)
-                    except ValueError:
-                        expanded = payload.split()
-                    argv = expanded + argv[1:]
-                    continue
-                if tok.startswith("-") or "=" in tok:
-                    argv = argv[1:]
-                    continue
-                break
-        if not argv:
-            continue
-        first = Path(argv[0]).name
-        if first in wanted:
+        if _argv_matches_process(argv, wanted, script_names, runners):
             return True
-        if first in runners:
-            for tok in argv[1:]:
-                if tok in ("-e", "--eval", "-p", "--print", "--"):
-                    break
-                if tok.startswith("-"):
-                    continue
-                if Path(tok).name in script_names:
-                    return True
-        elif first == "python" or re.fullmatch(r"python3(?:\.\d+)?t?", first):
-            idx = 1
-            while idx < len(argv):
-                tok = argv[idx]
-                if tok == "-m":
-                    if idx + 1 < len(argv) and argv[idx + 1].split(".", 1)[0] in wanted:
-                        return True
-                    break
-                if tok.startswith("-m") and len(tok) > 2:
-                    if tok[2:].split(".", 1)[0] in wanted:
-                        return True
-                    break
-                if tok in ("-c", "--") or not tok.startswith("-"):
-                    break
-                if tok in ("-W", "-X", "--check-hash-based-pycs"):
-                    idx += 2
-                    continue
-                idx += 1
     return False
 
 
@@ -2220,10 +2266,10 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                     continue
                 entry_min_age = tmp_min_age(entry.name, min_tmp_age_s, min_dead_browser_age_s)
                 if stat.S_ISDIR(st.st_mode) and is_dir_prefix:
-                    if dir_has_live_socket(target, live_sockets):
+                    if os.path.normpath(entry.path) in held_ancestors or dir_has_live_socket(target, live_sockets):
                         continue
-                    size, latest = path_size_and_latest_mtime(target)
-                    if now - latest < entry_min_age or entry.path in held_ancestors:
+                    size, latest, _, _ = scan_dir_stats(target, abort_newer_than=now - entry_min_age)
+                    if now - latest < entry_min_age:
                         continue
                     items.append(("tmp", target, size))
                 elif stat.S_ISREG(st.st_mode) and is_file_prefix:
@@ -2246,10 +2292,11 @@ def clean_candidates(tmp_dir: Path, home: Path, *, t3_root: Optional[Path] = Non
                     if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
                         continue
                     child = Path(entry.path)
+                    child_held = held_set if os.path.normpath(entry.path) in held_ancestors else ()
                     size, latest, stale_bytes, stale_files = scan_dir_stats(
-                        child, uid=uid, stale_before=now - min_node_cache_age_s, held_set=held_set
+                        child, uid=uid, stale_before=now - min_node_cache_age_s, held_set=child_held
                     )
-                    if now - latest >= min_node_cache_age_s and entry.path not in held_ancestors:
+                    if now - latest >= min_node_cache_age_s and os.path.normpath(entry.path) not in held_ancestors:
                         items.append(("node-cache", child, size))
                     elif entry.path not in held_set and stale_files > 0:
                         items.append(("node-cache-files", child, stale_bytes))

@@ -848,6 +848,150 @@ class DesktopMcpTests(unittest.TestCase):
                 self.assertEqual(server.run("xdotool", "getdisplaygeometry"), b"800 600\n")
                 sub.assert_called_once()
 
+    def test_x11_app_windows_lists_filters_and_falls_back_cleanly(self):
+        import struct
+        server = load_server()
+
+        def build_setup(w, h):
+            vendor = b"TestX11!"
+            fmt = struct.pack("<BBBxxxxx", 24, 32, 32)
+            vis = struct.pack("<IBBHIIIxxxx", 0x21, 4, 8, 256, 0xFF0000, 0x00FF00, 0x0000FF)
+            depth = struct.pack("<BxHxxxx", 24, 1) + vis
+            scr = (struct.pack("<IIIIIHH", 0x100, 0, 0, 0, 0, w, h)
+                   + b"\x00" * 8
+                   + struct.pack("<IBBBB", 0x21, 0, 0, 24, 1)
+                   + depth)
+            body = struct.pack("<IIIIHHBBBBBBBBxxxx", 0, 0, 0, 0, len(vendor), 0, 1, 1, 0, 0, 32, 32, 8, 255) + vendor + fmt + scr
+            return struct.pack("<BBHHH", 1, 0, 11, 0, len(body) // 4) + body
+
+        def atom_reply(atom_id):
+            return struct.pack("<BBHII", 1, 0, 1, 0, atom_id) + b"\x00" * 20
+
+        def prop_reply(rtype, fmt, payload):
+            nitems = len(payload) // (fmt // 8) if fmt else 0
+            pad = (-len(payload)) & 3
+            padded = payload + b"\x00" * pad
+            return struct.pack("<BBHIIII", 1, fmt, 1, len(padded) // 4, rtype, 0, nitems) + b"\x00" * 12 + padded
+
+        def err_reply():
+            return struct.pack("<BBH", 0, 3, 1) + b"\x00" * 28
+
+        def geom_reply(w, h):
+            return struct.pack("<BBHIIhhHH", 1, 24, 1, 0, 0x100, 0, 0, w, h) + b"\x00" * 12
+
+        def trans_reply(ax, ay):
+            return struct.pack("<BBHIIhh", 1, 1, 1, 0, 0, ax, ay) + b"\x00" * 16
+
+        def recv_exact(conn, n):
+            buf = b""
+            while len(buf) < n:
+                chunk = conn.recv(n - len(buf))
+                if not chunk:
+                    return b""
+                buf += chunk
+            return buf
+
+        atoms = {
+            b"_NET_CLIENT_LIST": 301,
+            b"_NET_WM_WINDOW_TYPE": 302,
+            b"_NET_WM_WINDOW_TYPE_DOCK": 303,
+            b"_NET_WM_NAME": 304,
+        }
+
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="t3x11w-") as tmp:
+            sock_path = os.path.join(tmp, "X99")
+            setup_blob = build_setup(1440, 900)
+
+            def serve(props, geoms=None, vanished=()):
+                geoms = geoms or {}
+                if os.path.exists(sock_path):
+                    os.unlink(sock_path)
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(sock_path)
+                srv.listen(1)
+
+                def worker():
+                    try:
+                        conn, _ = srv.accept()
+                        with conn:
+                            conn.recv(1024)
+                            conn.sendall(setup_blob)
+                            while True:
+                                hdr = recv_exact(conn, 4)
+                                if not hdr:
+                                    break
+                                op, _, req_words = struct.unpack("<BBH", hdr)
+                                body = recv_exact(conn, req_words * 4 - 4)
+                                if op == 16:
+                                    nlen = struct.unpack_from("<H", body, 0)[0]
+                                    name = body[4:4 + nlen]
+                                    conn.sendall(atom_reply(atoms.get(name, 0)))
+                                elif op == 20:
+                                    win, prop = struct.unpack_from("<II", body, 0)
+                                    if win in vanished:
+                                        conn.sendall(err_reply())
+                                    elif (win, prop) in props:
+                                        conn.sendall(prop_reply(*props[(win, prop)]))
+                                    else:
+                                        conn.sendall(prop_reply(0, 0, b""))
+                                elif op == 14:
+                                    win = struct.unpack_from("<I", body, 0)[0]
+                                    if win in vanished or win not in geoms:
+                                        conn.sendall(err_reply())
+                                    else:
+                                        conn.sendall(geom_reply(*geoms[win][:2]))
+                                elif op == 40:
+                                    win = struct.unpack_from("<I", body, 0)[0]
+                                    if win in vanished or win not in geoms:
+                                        conn.sendall(err_reply())
+                                    else:
+                                        conn.sendall(trans_reply(*geoms[win][2:]))
+                    finally:
+                        srv.close()
+
+                t = threading.Thread(target=worker, daemon=True)
+                t.start()
+                return t
+
+            props = {
+                (0x100, 301): (33, 32, struct.pack("<4I", 0x10, 0x20, 0x30, 0x40)),
+                (0x10, 302): (4, 32, struct.pack("<I", 303)),
+                (0x20, 302): (4, 32, struct.pack("<I", 999)),
+                (0x20, 304): (31, 8, "café\nline2".encode("utf-8")),
+                (0x40, 39): (31, 8, b"M\xfcller"),
+            }
+            geoms = {0x20: (800, 600, -10, 20), 0x40: (400, 300, 1, 2)}
+
+            with mock.patch.object(server, "X11_UNIX_DIR", tmp), \
+                    mock.patch.dict(os.environ, {"XAUTHORITY": os.path.join(tmp, "none")}), \
+                    mock.patch.object(subprocess, "run") as sub:
+                t = serve(props, geoms, vanished=(0x30,))
+                self.assertEqual(server.app_windows(":99"), [
+                    "0x20 -10 20 800 600 café line2",
+                    "0x40 1 2 400 300 M\ufffdller",
+                ])
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                t = serve(props, geoms, vanished=(0x30,))
+                self.assertEqual(server.app_windows(":99", first_only=True), ["0x20"])
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                t = serve({})
+                self.assertIsNone(server.app_windows(":99"))
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+                t = serve({(0x100, 301): (33, 32, b"")})
+                self.assertEqual(server.app_windows(":99"), [])
+                t.join(timeout=5)
+                sub.assert_not_called()
+
+            with mock.patch.object(server, "xprop", return_value="_NET_CLIENT_LIST:  not found.") as xp:
+                self.assertIsNone(server.app_windows(":99"))
+                xp.assert_called_once()
+
     def test_one_non_utf8_title_does_not_hide_the_other_windows(self):
         server = load_server()
         server.SHARED_DISPLAY = ":101"

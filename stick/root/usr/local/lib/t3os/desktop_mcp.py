@@ -267,6 +267,9 @@ def app_windows(d: str, first_only: bool = False) -> list[str] | None:
     without the tint2 top bar. None if the window manager is not up yet.
     Windows that close during the scan are skipped. first_only stops at the
     first app window."""
+    handled, fast_rows = x11_app_windows(d, first_only=first_only)
+    if handled:
+        return fast_rows
     env = {**os.environ, "DISPLAY": d}
     out = xprop(d, "-root", "_NET_CLIENT_LIST")
     if out is None:
@@ -600,6 +603,107 @@ def _x11_fast_run(d: str, args: tuple[str, ...], timeout: float) -> bytes | None
             if x11_caps_lock_on(d, timeout) is False:
                 return b""
     return None
+
+
+def x11_app_windows(d: str, first_only: bool = False, timeout: float = 10.0) -> tuple[bool, list[str] | None]:
+    deadline = time.monotonic() + timeout
+    conn = _x11_connect(d, deadline)
+    if conn is None:
+        return False, None
+    sock, root, _, _, _, _, _ = conn
+    try:
+        with sock:
+            def send_req(data: bytes) -> None:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("X11 socket timed out")
+                sock.settimeout(rem)
+                sock.sendall(data)
+
+            names = (b"_NET_CLIENT_LIST", b"_NET_WM_WINDOW_TYPE", b"_NET_WM_WINDOW_TYPE_DOCK", b"_NET_WM_NAME")
+            buf = bytearray()
+            for nm in names:
+                pad = (-len(nm)) & 3
+                buf += struct.pack("<BBHHxx", 16, 1, 2 + (len(nm) + pad) // 4, len(nm)) + nm + b"\x00" * pad
+            send_req(bytes(buf))
+            atoms: dict[bytes, int] = {}
+            for nm in names:
+                rep = _x11_recv_exact(sock, 32, deadline)
+                if rep[0] != 1:
+                    return False, None
+                atoms[nm] = struct.unpack_from("<I", rep, 8)[0]
+            if not atoms[b"_NET_CLIENT_LIST"]:
+                return True, None
+
+            def get_prop(win: int, prop: int, long_len: int = 4096) -> tuple[int, int, bytes] | None:
+                send_req(struct.pack("<BBHIIIII", 20, 0, 6, win, prop, 0, 0, long_len))
+                rep = _x11_recv_exact(sock, 32, deadline)
+                if rep[0] == 0:
+                    return None
+                if rep[0] != 1:
+                    raise ValueError("unexpected X11 packet")
+                fmt = rep[1]
+                rlen = struct.unpack_from("<I", rep, 4)[0] * 4
+                rtype = struct.unpack_from("<I", rep, 8)[0]
+                nitems = struct.unpack_from("<I", rep, 16)[0]
+                if rlen > 65536:
+                    raise ValueError("X11 property reply too large")
+                val = bytes(_x11_recv_exact(sock, rlen, deadline)) if rlen else b""
+                nbytes = nitems * (fmt // 8) if fmt in (8, 16, 32) else 0
+                if nbytes > len(val):
+                    raise ValueError("truncated X11 property reply")
+                return rtype, fmt, val[:nbytes]
+
+            cl = get_prop(root, atoms[b"_NET_CLIENT_LIST"])
+            if cl is None:
+                return False, None
+            if cl[0] == 0:
+                return True, None
+            if cl[1] != 32:
+                return False, None
+            wids = struct.unpack(f"<{len(cl[2]) // 4}I", cl[2])
+            wtype_atom = atoms[b"_NET_WM_WINDOW_TYPE"]
+            dock_atom = atoms[b"_NET_WM_WINDOW_TYPE_DOCK"]
+            name_atom = atoms[b"_NET_WM_NAME"]
+            rows: list[str] = []
+            for wid in wids:
+                if wtype_atom:
+                    wt = get_prop(wid, wtype_atom, 64)
+                    if wt is None:
+                        continue
+                    if wt[0] != 0 and wt[1] == 32 and dock_atom:
+                        if dock_atom in struct.unpack(f"<{len(wt[2]) // 4}I", wt[2]):
+                            continue
+                wh = hex(wid)
+                if first_only:
+                    return True, [wh]
+                title_bytes = b""
+                if name_atom:
+                    tprop = get_prop(wid, name_atom, 1024)
+                    if tprop is None:
+                        continue
+                    if tprop[0] != 0 and tprop[1] == 8:
+                        title_bytes = tprop[2]
+                if not title_bytes:
+                    tprop = get_prop(wid, 39, 1024)
+                    if tprop is None:
+                        continue
+                    if tprop[0] != 0 and tprop[1] == 8:
+                        title_bytes = tprop[2]
+                send_req(struct.pack("<BxHI", 14, 2, wid) + struct.pack("<BxHIIhh", 40, 4, wid, root, 0, 0))
+                rep_g = _x11_recv_exact(sock, 32, deadline)
+                rep_t = _x11_recv_exact(sock, 32, deadline)
+                if rep_g[0] == 0 or rep_t[0] == 0:
+                    continue
+                if rep_g[0] != 1 or rep_t[0] != 1:
+                    return False, None
+                _, _, gw, gh = struct.unpack_from("<hhHH", rep_g, 12)
+                ax, ay = struct.unpack_from("<hh", rep_t, 12)
+                title = " ".join(title_bytes.decode("utf-8", errors="replace").strip().splitlines())
+                rows.append(f"{wh} {ax} {ay} {gw} {gh} {title}")
+            return True, rows
+    except (OSError, EOFError, struct.error, ValueError, IndexError):
+        return False, None
 
 
 def x11_screenshot(d: str, timeout: float = 30.0) -> bytes | None:
