@@ -2180,6 +2180,20 @@ class UpdateTests(CommandTests):
                 mock.patch.object(t3os.os, "getuid", return_value=os.getuid() + 1):
             self.assertFalse(t3os._safe_cache_dir(str(cache_dir), os.getuid() + 1))
 
+        fast_ports = subprocess.run(
+            [sys.executable, str(BOX / "usr/local/bin/t3os"), "ports", "--free", "--count", "3"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(fast_ports.returncode, 0, fast_ports.stderr)
+        nums = [int(line) for line in fast_ports.stdout.strip().splitlines()]
+        self.assertEqual(len(nums), 3)
+        self.assertEqual(len(set(nums)), 3)
+        self.assertTrue(all(1 <= p <= 65535 for p in nums))
+        self.assertEqual(t3os._fast_free_ports(["ports", "--free", "--count", "0"]), -1)
+        self.assertEqual(t3os._fast_free_ports(["ports", "--free", "--count", "51"]), -1)
+        self.assertEqual(t3os._fast_free_ports(["ports", "--help"]), -1)
+        self.assertEqual(t3os._fast_free_ports(["ports", "8080"]), -1)
+
         for argv, attrs in (
             (["update", "--notice"], {"verb": "update", "action": "show", "text": None, "notice": True, "run": t3os.update}),
             (["update", "start", "a" * 40], {"verb": "update", "action": "start", "text": "a" * 40, "notice": False, "run": t3os.update}),
